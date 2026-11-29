@@ -3,7 +3,7 @@ import json
 import os
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from urllib.parse import urlparse
 
 
@@ -88,7 +88,8 @@ def chat_completion(messages, *, tools=None, tool_choice="auto", max_tokens=None
         raise ModelError("not_configured")
     url = os.environ["LABAGENT_LLM_URL"].strip()
     parsed = urlparse(url)
-    if (parsed.scheme != "https" and not (parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1", "::1"))) or parsed.username or parsed.password or parsed.fragment:
+    local = parsed.hostname in ("localhost", "127.0.0.1", "::1")
+    if (parsed.scheme != "https" and not (parsed.scheme == "http" and local)) or parsed.username or parsed.password or parsed.fragment:
         raise ModelError("configuration_error")
     timeout = bounded_setting("LABAGENT_LLM_TIMEOUT", 45, 5, 60)
     tokens = bounded_setting("LABAGENT_LLM_MAX_TOKENS", 800, 128, 2048) if max_tokens is None else max_tokens
@@ -107,7 +108,8 @@ def chat_completion(messages, *, tools=None, tool_choice="auto", max_tokens=None
         "Content-Type": "application/json", "Authorization": "Bearer " + os.environ["LABAGENT_LLM_KEY"]}, method="POST")
     start = time.monotonic()
     try:
-        with build_opener(NoRedirect()).open(request, timeout=timeout) as response:
+        opener = build_opener(ProxyHandler({}), NoRedirect()) if local else build_opener(NoRedirect())
+        with opener.open(request, timeout=timeout) as response:
             raw = response.read(1_000_001)
         if len(raw) > 1_000_000:
             raise ModelError("invalid_response")
