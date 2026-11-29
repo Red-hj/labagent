@@ -61,7 +61,7 @@ CHECKED_REPAIR_INSTRUCTION = (
 FRR_ACTION_INSTRUCTION = (
     '你正在排查隔离 FRRouting 实验。根据 interface_facts、goal_checks 和 actions 选择一个最小修复动作。'
     '管理关闭与链路 DOWN 含义不同。接口已处于正确管理状态时保留原状态。'
-    '遇到两端区域不一致，要对照同一个实验中的其它 OSPF 接口；优先修正与共同骨干区域不一致的端点。'
+    '区域修改以实验明确指定的接口区域为准。若 actions 为空，请选 needs_information，说明缺少的实验要求或端点证据。'
     '不需要修改其它参数。证据不足可选 needs_information 并说明缺失材料。'
     '只输出 JSON 对象，键为 case_id、diagnosis、action_id、missing_evidence。'
     '照抄 case_id 和选中的 action_id。只有选 needs_information 时才填写 missing_evidence，否则用 []。'
@@ -852,23 +852,29 @@ def run_repair_model(manifest_path, output, *, limit, max_tokens, execute, check
         row['instruction'] = instruction
         if frr_actions:
             row['input'] = action_context(row['input'])
-    print(json.dumps({'case_count': len(records), 'max_calls': len(records), 'prompt_mode': prompt_mode,
-                      'input_characters': sum(len(msg['content']) for row in records for msg in make_messages(row)),
-                      'max_completion_tokens': len(records) * max_tokens}, ensure_ascii=False))
+    model_records = [row for row in records if 'evidence_request' not in row['input']]
+    print(json.dumps({'case_count': len(records), 'max_calls': len(model_records), 'prompt_mode': prompt_mode,
+                      'input_characters': sum(len(msg['content']) for row in model_records for msg in make_messages(row)),
+                      'max_completion_tokens': len(model_records) * max_tokens}, ensure_ascii=False))
     if not execute:
         return
-    if not model.configured():
+    if model_records and not model.configured():
         raise ValueError('请配置获授权的模型连接。')
     output = output.resolve()
     if not output.is_relative_to((ROOT / 'runtime').resolve()) or output.suffix != '.jsonl':
         raise ValueError('模型建议须保存在 runtime/ 下的新 .jsonl 文件。')
-    if any(SENSITIVE.search(make_messages(record)[1]['content']) for record in records):
+    if any(SENSITIVE.search(make_messages(record)[1]['content']) for record in model_records):
         raise ValueError('输入含疑似凭据或认证内容，请先审查本地实验材料。')
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open('x', encoding='utf-8') as file:
         for record in records:
             fields = ('diagnosis', 'action_id' if frr_actions else 'commands', 'missing_evidence')
-            row = predict(record, max_tokens, completion, fields=fields)
+            if 'evidence_request' in record['input']:
+                row = {'case_id': record['case_id'], 'decision_source': 'baseline_checks',
+                       'diagnosis': '当前证据无法确定可复核的 FRRouting 动作。',
+                       'action_id': 'needs_information', 'missing_evidence': [record['input']['evidence_request']]}
+            else:
+                row = predict(record, max_tokens, completion, fields=fields)
             if 'request_error' not in row:
                 missing = row.get('missing_evidence')
                 if frr_actions:

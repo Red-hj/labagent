@@ -5,6 +5,7 @@ import json
 import re
 
 from .connectivity import parse_ping_records
+from .parser import area_id
 from .runtime_parser import parse_linux_routes, select_route_records
 
 RUN_KIND = "labagent_repair_run"
@@ -28,6 +29,26 @@ def interface_admin_up(output, name):
     if len(matches) != 1:
         raise ValueError(f"缺少唯一的 {name} 接口状态输出")
     return "UP" in matches[0].split(",")
+
+
+def frr_interface_areas(config):
+    """Return interface-scoped area bindings from a FRRouting configuration."""
+    if not isinstance(config, str) or not re.search(r"^frr version \S+", config, re.M):
+        return {}
+    config = "\n".join(config.splitlines())
+    areas = {}
+    for block in re.finditer(r"^interface (\S+)[ \t]*\n((?:[ \t]+[^\n]+\n?)*)", config, re.M):
+        lines = re.findall(r"^[ \t]*ip ospf area (\S+)[ \t]*$", block[2], re.M)
+        if lines:
+            areas.setdefault(block[1], []).extend(lines)
+    result = {}
+    for name, lines in areas.items():
+        if len(lines) == 1:
+            try:
+                result[name] = area_id(lines[0])
+            except ValueError:
+                pass
+    return result
 
 
 def _route_protocol(goal, observed, *, require_captures=False):
@@ -97,6 +118,16 @@ def evaluate_phase(goals, phase, *, require_captures=False):
             evidence = observed["interfaces"][goal["target"]]
             passed = interface_admin_up(evidence, goal["target"])
             detail = f"{goal['device']} {goal['target']}：" + ("接口已启用" if passed else "接口被管理关闭")
+        elif kind == "ospf_interface_area":
+            evidence = observed.get("config", "")
+            target = goal["target"]
+            expected = area_id(str(goal["expected"]).strip())
+            actual = frr_interface_areas(evidence).get(target)
+            if actual is None and require_captures:
+                raise ValueError(f"{goal['device']} 的 {target} 缺少可核对的 FRRouting 接口区域配置。")
+            passed = actual == expected
+            area = f"当前 Area {actual}" if actual is not None else "当前区域未知"
+            detail = f"{goal['device']} {target} {area}，实验要求 Area {expected}。"
         elif kind in {"config_absent", "config_contains"}:
             if require_captures and not observed["config"].strip():
                 raise ValueError(f"{goal['device']} 缺少当前配置原文。")

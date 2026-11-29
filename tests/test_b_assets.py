@@ -374,14 +374,28 @@ class BEvaluationTests(unittest.TestCase):
                         'R2': router('2.2.2.2', '1', '10.12.0.2')}
         payload = {'observations': observations, 'goals': goals,
                    'goal_checks': [{'id': goal['id'], 'status': 'failed'} for goal in goals]}
+        self.assertEqual(b.action_context(payload)['actions'], [])
+        requirement = {'id': 'area1', 'kind': 'ospf_interface_area', 'device': 'R1', 'target': 'transit', 'expected': '0'}
+        goals.append(requirement)
         context = b.action_context(payload)
-        left, right = context['actions']
-        self.assertEqual((left['device'], left['target_area']), ('R1', '0.0.0.1'))
-        self.assertEqual((right['device'], right['target_area']), ('R2', '0.0.0.0'))
-        self.assertEqual(b.action_commands(right), {'R2': ['configure terminal', 'interface transit',
-                                                          'no ip ospf area 0.0.0.1', 'ip ospf area 0.0.0.0', 'end']})
+        action, = context['actions']
+        self.assertEqual((action['device'], action['target_area']), ('R2', '0.0.0.0'))
+        self.assertEqual(b.action_commands(action), {'R2': ['configure terminal', 'interface transit',
+                                                           'no ip ospf area 0.0.0.1', 'ip ospf area 0.0.0.0', 'end']})
         self.assertEqual(set(context), {'interface_facts', 'actions', 'goal_checks'})
+        conflicting = {**requirement, 'id': 'area2', 'device': 'R2', 'expected': '1'}
+        goals.append(conflicting)
+        self.assertEqual(b.action_context(payload)['actions'], [])
+        goals.pop()
 
+        observations['R1'] = router('1.1.1.1', '3', '10.12.0.1')
+        observations['R2'] = router('2.2.2.2', '2', '10.12.0.2')
+        requirement['expected'] = '0.0.0.2'
+        inverse, = b.action_context(payload)['actions']
+        self.assertEqual((inverse['device'], inverse['current_area'], inverse['target_area']), ('R1', '0.0.0.3', '0.0.0.2'))
+
+        observations['R1'] = router('1.1.1.1', '0', '10.12.0.1')
+        requirement['expected'] = '0'
         observations['R2'] = router('2.2.2.2', '1', '10.12.0.9')
         self.assertEqual(b.action_context(payload)['actions'], [])
         observations['R2'] = router('2.2.2.2', '1', '10.12.0.2', flags='BROADCAST')
@@ -411,6 +425,25 @@ class BEvaluationTests(unittest.TestCase):
                 self.assertEqual(result.get('request_error'), expected)
                 self.assertEqual(result['prompt_mode'], 'frr_actions')
                 self.assertEqual(result.get('commands'), None if expected else {'R2': ['ip link set dev transit up']})
+
+    def test_frr_actions_return_local_evidence_request_without_model_call(self):
+        with TemporaryDirectory(dir=ROOT / 'runtime') as directory:
+            folder = Path(directory)
+            baseline = {'case_id': 'area', 'baseline_fingerprint': 'frozen', 'input': {}}
+            output = folder / 'no-action.jsonl'
+            completion = Mock()
+            context = {'actions': [], 'evidence_request': '补充实验指定的区域。'}
+            with (patch.object(b, 'prepare_repair_inputs', return_value=[baseline]),
+                  patch.object(b, 'action_context', return_value=context),
+                  patch.object(b.model, 'configured', return_value=False)):
+                b.run_repair_model(folder / 'trials.json', output, limit=1, max_tokens=256, execute=True,
+                                   frr_actions=True, completion=completion)
+            result = b.read(output)
+            completion.assert_not_called()
+            self.assertEqual(result['case_id'], 'area')
+            self.assertEqual(result['decision_source'], 'baseline_checks')
+            self.assertEqual(result['action_id'], 'needs_information')
+            self.assertEqual(result['commands'], {})
 
     def test_repair_trials_reports_model_output_when_no_candidate_is_executed(self):
         with TemporaryDirectory(dir=ROOT / 'runtime') as directory:
