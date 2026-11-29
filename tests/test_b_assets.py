@@ -328,6 +328,17 @@ class BEvaluationTests(unittest.TestCase):
             report = b.repair_trials(manifest)
             self.assertEqual(report['registered_trials']['repair_effectiveness'], b.score(1, 1))
 
+            suggestions = folder / 'suggestions.jsonl'
+            proposal = {**plan, 'case_id': trial['case_id'], 'received_at': before['captured_at']}
+            for updated, match in (({}, 'matched'), ({'commands': {'R1': ['other']}}, 'different'),
+                                   ({'received_at': after['captured_at']}, 'out_of_order'),
+                                   ({'request_error': 'timeout'}, 'unavailable'), ({'case_id': 'other'}, 'missing')):
+                suggestions.write_text(json.dumps({**proposal, **updated}) + '\n', encoding='utf-8')
+                linked = b.repair_trials(manifest, suggestions)['model_suggestions']
+                self.assertEqual(linked['match_counts'], {match: 1})
+                self.assertEqual(linked['without_trial'], int(match == 'missing'))
+                self.assertEqual(linked['repair_effectiveness'], b.score(1, 1) if match == 'matched' else b.score(0, 0))
+
             for change in ('goal', 'baseline', 'execution_time'):
                 edited = b.read(baseline_file)
                 if change == 'goal':
@@ -341,6 +352,41 @@ class BEvaluationTests(unittest.TestCase):
                 failed, = b.repair_trials(manifest)['cases']
                 self.assertEqual(failed['status'], 'needs_evidence')
                 self.assertIn('顺序' if change == 'execution_time' else '目标或故障基线', failed['detail'])
+
+    def test_repair_model_sends_only_fault_material_and_retains_invalid_or_missing_suggestions(self):
+        with TemporaryDirectory(dir=ROOT / 'runtime') as directory:
+            folder = Path(directory)
+            manifest = folder / 'cases.json'
+            record_path = folder / 'run.json'
+            record = b.read(b.DATA / 'examples/frr_repair_run.json')
+            b.write(record_path, record)
+            b.write(manifest, {'trials': [{'case_id': 'repair-1', 'run': record_path.name}]})
+            base = {'case_id': 'repair-1', 'diagnosis': '依据故障观测判断', 'missing_evidence': []}
+            for i, (commands, missing, expected) in enumerate((
+                    ({'R3': ['configure terminal']}, [], None),
+                    ({}, ['接口状态'], None),
+                    ({'other': ['configure terminal']}, [], 'invalid_repair_suggestion'),
+                    ({'R3': ['one\ntwo']}, [], 'invalid_repair_suggestion'))):
+                completion = Mock(return_value={'content': json.dumps({**base, 'commands': commands,
+                                                                        'missing_evidence': missing})})
+                output = folder / f'model-{i}.jsonl'
+                with patch.object(b.model, 'configured', return_value=True):
+                    b.run_repair_model(manifest, output, limit=1, max_tokens=640, execute=True, completion=completion)
+                sent = json.loads(completion.call_args.args[0][1]['content'])
+                self.assertEqual(set(sent), {'case_id', 'input'})
+                self.assertEqual(set(sent['input']), {'goals', 'observations'})
+                row = b.read(output)
+                self.assertEqual(row.get('request_error'), expected)
+                self.assertEqual(row['baseline_fingerprint'], b.prepare_repair_inputs(manifest)[0]['baseline_fingerprint'])
+                self.assertIn('received_at', row)
+                self.assertEqual(row.get('commands'), commands if expected is None else None)
+
+            record['phases'][0]['observations']['R1']['config'] += '\n! api_key example-sensitive'
+            b.write(record_path, record)
+            with patch.object(b.model, 'configured', return_value=True):
+                with self.assertRaisesRegex(ValueError, '疑似凭据'):
+                    b.run_repair_model(manifest, folder / 'sensitive.jsonl', limit=1, max_tokens=640, execute=True,
+                                       completion=completion)
 
     def test_strict_judgment_detects_wrong_side_missing_answer_and_extra_finding(self):
         expected = {'status': 'fault_found', 'findings': [{'code': 'AREA_POLICY_VIOLATION', 'link_id': 'L1', 'devices': ['R2']}], 'unknowns': []}
