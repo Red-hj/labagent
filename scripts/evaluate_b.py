@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from labagent import knowledge, model
 from labagent.engine import diagnose, validate
+from labagent.frr_actions import action_commands, action_context
 from labagent.investigation_context import SENSITIVE
 from labagent.repair_lab import RUN_KIND, compare_run, evaluate_phase, interface_admin_up
 from labagent.parser import area_id, interface_id, ospf_bindings, parse_config
@@ -56,6 +57,14 @@ CHECKED_REPAIR_INSTRUCTION = (
     '路由表里出现其他 OSPF 前缀不代表目标路由已安装。接口的 UP 标志表示管理状态，需与链路状态区分。'
     'commands 只含有依据的修改和进入或退出相应 CLI 模式所需的命令。'
     '把需要补采的 show 和 ping 等检查写入 missing_evidence。commands 省略无需修改的设备，值始终为非空数组。'
+)
+FRR_ACTION_INSTRUCTION = (
+    '你正在排查隔离 FRRouting 实验。根据 interface_facts、goal_checks 和 actions 选择一个最小修复动作。'
+    '管理关闭与链路 DOWN 含义不同。接口已处于正确管理状态时保留原状态。'
+    '遇到两端区域不一致，要对照同一个实验中的其它 OSPF 接口；优先修正与共同骨干区域不一致的端点。'
+    '不需要修改其它参数。证据不足可选 needs_information 并说明缺失材料。'
+    '只输出 JSON 对象，键为 case_id、diagnosis、action_id、missing_evidence。'
+    '照抄 case_id 和选中的 action_id。只有选 needs_information 时才填写 missing_evidence，否则用 []。'
 )
 MODEL_STOP_ERRORS = {'not_configured', 'configuration_error', 'authentication_failed',
                      'insufficient_balance', 'rate_limited', 'bad_request'}
@@ -832,12 +841,17 @@ def _repair_commands_for_observations(commands, observations):
             and all(line.splitlines() == [line] for lines in commands.values() for line in lines))
 
 
-def run_repair_model(manifest_path, output, *, limit, max_tokens, execute, checked_goals=False,
+def run_repair_model(manifest_path, output, *, limit, max_tokens, execute, checked_goals=False, frr_actions=False,
                      completion=model.chat_completion):
     prompt_mode = 'checked_goals' if checked_goals else 'raw'
     instruction = REPAIR_INSTRUCTION + (CHECKED_REPAIR_INSTRUCTION if checked_goals else '')
-    records = prepare_repair_inputs(manifest_path, checked_goals=checked_goals)[:limit]
-    records = [{**row, 'instruction': instruction} for row in records]
+    if frr_actions:
+        prompt_mode, instruction = 'frr_actions', FRR_ACTION_INSTRUCTION
+    records = prepare_repair_inputs(manifest_path, checked_goals=checked_goals or frr_actions)[:limit]
+    for row in records:
+        row['instruction'] = instruction
+        if frr_actions:
+            row['input'] = action_context(row['input'])
     print(json.dumps({'case_count': len(records), 'max_calls': len(records), 'prompt_mode': prompt_mode,
                       'input_characters': sum(len(msg['content']) for row in records for msg in make_messages(row)),
                       'max_completion_tokens': len(records) * max_tokens}, ensure_ascii=False))
@@ -853,11 +867,23 @@ def run_repair_model(manifest_path, output, *, limit, max_tokens, execute, check
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open('x', encoding='utf-8') as file:
         for record in records:
-            row = predict(record, max_tokens, completion, fields=('diagnosis', 'commands', 'missing_evidence'))
+            fields = ('diagnosis', 'action_id' if frr_actions else 'commands', 'missing_evidence')
+            row = predict(record, max_tokens, completion, fields=fields)
             if 'request_error' not in row:
-                commands, missing = row.get('commands'), row.get('missing_evidence')
-                valid_commands = commands == {} or _repair_commands_for_observations(
-                    commands, record['input']['observations'])
+                missing = row.get('missing_evidence')
+                if frr_actions:
+                    choice = row.get('action_id')
+                    selected = next((action for action in record['input']['actions'] if action['action_id'] == choice), None)
+                    if selected is not None and missing == []:
+                        row.update(commands=action_commands(selected), selected_action=selected)
+                    elif choice == 'needs_information':
+                        row['commands'] = {}
+                    valid_commands = 'commands' in row
+                else:
+                    commands = row.get('commands')
+                    valid_commands = commands == {} or _repair_commands_for_observations(
+                        commands, record['input']['observations'])
+                commands = row.get('commands')
                 if (not valid_commands or not isinstance(row.get('diagnosis'), str) or not row['diagnosis'].strip()
                         or not isinstance(missing, list) or not all(isinstance(item, str) and item.strip() for item in missing)
                         or not (commands or missing)):
@@ -1065,8 +1091,11 @@ def main():
     parser.add_argument('--trials', type=Path, help='repair tasks: local experiment manifest')
     parser.add_argument('--suggestions', type=Path, help='saved model repair suggestions JSONL')
     parser.add_argument('--case-id', help='register-repair: reviewed case to register')
-    parser.add_argument('--checked-goals', action='store_true',
-                        help='run-repair-model: include goal status checked from baseline observations')
+    repair_prompt = parser.add_mutually_exclusive_group()
+    repair_prompt.add_argument('--checked-goals', action='store_true',
+                               help='run-repair-model: include goal status checked from baseline observations')
+    repair_prompt.add_argument('--frr-actions', action='store_true',
+                               help='run-repair-model: choose a FRRouting action supported by captured evidence')
     parser.add_argument('--limit', type=int, default=2, help='model runs: number of candidate cases, from 1 to 60')
     parser.add_argument('--max-tokens', type=int, default=800, help='model runs: per-request completion budget')
     parser.add_argument('--execute', action='store_true', help='model runs: call the configured model; otherwise print plan only')
@@ -1101,8 +1130,8 @@ def main():
         parser.error('--suggestions 仅用于 repair-trials / register-repair')
     if args.task == 'register-repair' and (not args.case_id or args.suggestions is None or args.execute):
         parser.error('register-repair 需要 --case-id 和 --suggestions。请先人工核对建议。')
-    if args.checked_goals and args.task != 'run-repair-model':
-        parser.error('--checked-goals 仅用于 run-repair-model')
+    if (args.checked_goals or args.frr_actions) and args.task != 'run-repair-model':
+        parser.error('--checked-goals 和 --frr-actions 仅用于 run-repair-model')
     if args.task == 'run-repair-model':
         if args.trials is None or not 1 <= args.limit <= 60 or not 128 <= args.max_tokens <= 2048:
             parser.error('run-repair-model 需要 --trials、1～60 个样本及每条 128～2048 个输出 token。')
@@ -1112,7 +1141,7 @@ def main():
             if args.execute:
                 load_model_settings(args.env_file)
             run_repair_model(args.trials, args.output, limit=args.limit, max_tokens=args.max_tokens,
-                             execute=args.execute, checked_goals=args.checked_goals)
+                             execute=args.execute, checked_goals=args.checked_goals, frr_actions=args.frr_actions)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
             parser.error(str(error))
         return 0

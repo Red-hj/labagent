@@ -361,6 +361,57 @@ class BEvaluationTests(unittest.TestCase):
                 self.assertEqual(failed['status'], 'needs_evidence')
                 self.assertIn('顺序' if change == 'execution_time' else '目标或故障基线', failed['detail'])
 
+    def test_frr_actions_require_correlated_interface_and_peer_captures(self):
+        def router(router_id, area, address, flags='BROADCAST,UP'):
+            return {'config': f'frr version 10.2\ninterface transit\n ip ospf area {area}\nexit\n'
+                              f'router ospf\n ospf router-id {router_id}\nexit\nend',
+                    'interfaces': {'transit': f'2: transit: <{flags}> state DOWN'},
+                    'kernel_route_output': f'10.12.0.0/24 dev transit proto kernel scope link src {address}'}
+
+        goals = [{'id': 'n1', 'kind': 'ospf_neighbor', 'device': 'R1', 'target': '2.2.2.2', 'peer_address': '10.12.0.2'},
+                 {'id': 'n2', 'kind': 'ospf_neighbor', 'device': 'R2', 'target': '1.1.1.1', 'peer_address': '10.12.0.1'}]
+        observations = {'R1': router('1.1.1.1', '0', '10.12.0.1'),
+                        'R2': router('2.2.2.2', '1', '10.12.0.2')}
+        payload = {'observations': observations, 'goals': goals,
+                   'goal_checks': [{'id': goal['id'], 'status': 'failed'} for goal in goals]}
+        context = b.action_context(payload)
+        left, right = context['actions']
+        self.assertEqual((left['device'], left['target_area']), ('R1', '0.0.0.1'))
+        self.assertEqual((right['device'], right['target_area']), ('R2', '0.0.0.0'))
+        self.assertEqual(b.action_commands(right), {'R2': ['configure terminal', 'interface transit',
+                                                          'no ip ospf area 0.0.0.1', 'ip ospf area 0.0.0.0', 'end']})
+        self.assertEqual(set(context), {'interface_facts', 'actions', 'goal_checks'})
+
+        observations['R2'] = router('2.2.2.2', '1', '10.12.0.9')
+        self.assertEqual(b.action_context(payload)['actions'], [])
+        observations['R2'] = router('2.2.2.2', '1', '10.12.0.2', flags='BROADCAST')
+        self.assertEqual(b.action_context(payload)['actions'], [])
+        goals.append({'id': 'up', 'kind': 'interface_admin_up', 'device': 'R2', 'target': 'transit'})
+        payload['goal_checks'].append({'id': 'up', 'status': 'failed'})
+        link, = b.action_context(payload)['actions']
+        self.assertEqual(b.action_commands(link), {'R2': ['ip link set dev transit up']})
+
+    def test_frr_action_choice_only_compiles_an_offered_action(self):
+        with TemporaryDirectory(dir=ROOT / 'runtime') as directory:
+            folder = Path(directory)
+            baseline = {'case_id': 'repair-1', 'baseline_fingerprint': 'frozen', 'input': {}}
+            supported = {'action_id': 'action-1', 'device': 'R2', 'interface': 'transit', 'kind': 'enable_interface'}
+            context = {'actions': [supported], 'interface_facts': {}, 'goal_checks': []}
+            for index, (choice, expected) in enumerate((('action-1', None), ('missing-action', 'invalid_repair_suggestion'))):
+                response = {'case_id': 'repair-1', 'diagnosis': '接口被管理关闭', 'action_id': choice,
+                            'commands': {'R1': ['model-supplied-command']}, 'missing_evidence': []}
+                completion = Mock(return_value={'content': json.dumps(response)})
+                output = folder / f'actions-{index}.jsonl'
+                with (patch.object(b, 'prepare_repair_inputs', return_value=[dict(baseline)]),
+                      patch.object(b, 'action_context', return_value=context),
+                      patch.object(b.model, 'configured', return_value=True)):
+                    b.run_repair_model(folder / 'trials.json', output, limit=1, max_tokens=256, execute=True,
+                                       frr_actions=True, completion=completion)
+                result = b.read(output)
+                self.assertEqual(result.get('request_error'), expected)
+                self.assertEqual(result['prompt_mode'], 'frr_actions')
+                self.assertEqual(result.get('commands'), None if expected else {'R2': ['ip link set dev transit up']})
+
     def test_repair_trials_reports_model_output_when_no_candidate_is_executed(self):
         with TemporaryDirectory(dir=ROOT / 'runtime') as directory:
             folder = Path(directory)
