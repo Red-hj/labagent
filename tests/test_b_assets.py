@@ -319,6 +319,14 @@ class BEvaluationTests(unittest.TestCase):
             self.assertNotIn('commands', request['input'])
             self.assertEqual(request['input']['observations']['R1']['config'], before['observations']['R1']['config'])
 
+            checked, = b.prepare_repair_inputs(manifest, checked_goals=True)
+            self.assertEqual(checked['baseline_fingerprint'], request['baseline_fingerprint'])
+            goal_checks = checked['input'].pop('goal_checks')
+            self.assertEqual(checked, request)
+            self.assertEqual({row['id'] for row in goal_checks}, {goal['id'] for goal in record['goals']})
+            self.assertTrue(all(set(row) == {'id', 'status', 'detail'} for row in goal_checks))
+            self.assertEqual(sum(row['status'] == 'passed' for row in goal_checks), 1)
+
             after['execution_started_at'] = before['captured_at']
             b.write(baseline_file, record)
             self.assertEqual(b.prepare_repair_inputs(manifest), [request])
@@ -352,6 +360,26 @@ class BEvaluationTests(unittest.TestCase):
                 failed, = b.repair_trials(manifest)['cases']
                 self.assertEqual(failed['status'], 'needs_evidence')
                 self.assertIn('顺序' if change == 'execution_time' else '目标或故障基线', failed['detail'])
+
+    def test_repair_trials_reports_model_output_when_no_candidate_is_executed(self):
+        with TemporaryDirectory(dir=ROOT / 'runtime') as directory:
+            folder = Path(directory)
+            trials = folder / 'trials.json'
+            suggestions = folder / 'model.jsonl'
+            b.write(trials, {'trials': []})
+            rows = [{'case_id': 'one', 'commands': {'R2': ['interface transit']}},
+                    {'case_id': 'two', 'request_error': 'invalid_repair_suggestion'},
+                    {'case_id': 'three', 'commands': {}, 'missing_evidence': ['接口状态']}]
+            suggestions.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+            with self.assertRaises(ValueError):
+                b.repair_trials(trials)
+            report = b.repair_trials(trials, suggestions)
+            model = report['model_suggestions']
+            self.assertEqual(report['cases'], [])
+            self.assertEqual(model['without_trial'], 3)
+            self.assertEqual(model['suggestion_counts'],
+                             {'with_commands': 1, 'invalid_repair_suggestion': 1, 'needs_information': 1})
+            self.assertEqual(model['repair_effectiveness'], b.score(0, 0))
 
     def test_register_repair_binds_a_reviewed_suggestion_before_retest(self):
         with TemporaryDirectory(dir=ROOT / 'runtime') as directory:
