@@ -265,6 +265,37 @@ class BEvaluationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '实验运行记录重复'):
                 b.repair_trials(manifest)
 
+    def test_registered_repair_trials_check_original_choices_and_time_order(self):
+        runtime = ROOT / 'runtime'
+        runtime.mkdir(exist_ok=True)
+        sample = b.DATA / 'examples/frr_repair_run.json'
+        with TemporaryDirectory(dir=runtime) as directory:
+            folder = Path(directory)
+            trials = []
+            for case_id in ('registered', 'late', 'changed', 'archive'):
+                run = b.read(sample)
+                run['run_id'] = case_id
+                candidate = 'static' if case_id == 'archive' else 'ospf'
+                chosen = next(phase for phase in run['phases'] if phase['id'] == candidate)
+                trial = {'case_id': case_id, 'run': f'{case_id}.json', 'candidate': candidate}
+                if case_id != 'archive':
+                    plan = {'registered_at': '2000-01-01T00:00:00+00:00', 'commands': chosen['commands']}
+                    if case_id == 'late':
+                        plan['registered_at'] = run['phases'][0]['captured_at']
+                    if case_id == 'changed':
+                        plan['commands'] = {'R3': ['interface lo']}
+                    trial['plan'] = plan
+                b.write(folder / trial['run'], run)
+                trials.append(trial)
+            manifest = folder / 'trials.json'
+            b.write(manifest, {'trials': trials})
+            result = b.repair_trials(manifest)
+            self.assertEqual(result['repair_effectiveness'], b.score(1, 2))
+            self.assertEqual(result['registered_trials']['repair_effectiveness'], b.score(1, 1))
+            self.assertEqual(result['registered_trials']['counts'], {'effective': 1, 'needs_evidence': 2})
+            self.assertIn('顺序', result['cases'][1]['detail'])
+            self.assertIn('与事先登记的方案不同', result['cases'][2]['detail'])
+
     def test_strict_judgment_detects_wrong_side_missing_answer_and_extra_finding(self):
         expected = {'status': 'fault_found', 'findings': [{'code': 'AREA_POLICY_VIOLATION', 'link_id': 'L1', 'devices': ['R2']}], 'unknowns': []}
         bad = {**expected, 'findings': [{**expected['findings'][0], 'devices': ['R1']}]}

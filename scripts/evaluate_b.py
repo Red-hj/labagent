@@ -694,7 +694,25 @@ def _observed_link_change(before, after, commands):
     return True
 
 
-def _score_repair_trial(run, candidate):
+def _recorded_commands(commands):
+    return isinstance(commands, dict) and bool(commands) and all(
+        isinstance(lines, list) and lines and all(isinstance(line, str) and line.strip() for line in lines)
+        for lines in commands.values())
+
+
+def _check_registered_plan(plan, run, baseline_time, actual):
+    commands = plan.get('commands')
+    if not _recorded_commands(commands):
+        raise ValueError('登记的修复方案需要明确的设备和命令。')
+    registered = datetime.fromisoformat(plan['registered_at'])
+    started = datetime.fromisoformat(run['started_at'])
+    if registered.tzinfo is None or started.tzinfo is None or not registered <= started <= baseline_time:
+        raise ValueError('需要按方案登记、实验开始、故障基线的顺序填写带时区的时间。')
+    if commands != actual:
+        raise ValueError('实际执行的设备或命令与事先登记的方案不同。')
+
+
+def _score_repair_trial(run, candidate, plan=None):
     phases = run.get('phases', [])
     selected = [phase for phase in phases if phase.get('id') == candidate]
     if len(selected) != 1 or candidate == 'baseline':
@@ -703,6 +721,8 @@ def _score_repair_trial(run, candidate):
     times = [datetime.fromisoformat(phase['captured_at']) for phase in (before, after)]
     if any(stamp.tzinfo is None for stamp in times) or times[0] >= times[1]:
         raise ValueError('需要按时间先后采集带时区的故障基线和复测结果。')
+    if plan is not None:
+        _check_registered_plan(plan, run, times[0], after.get('commands'))
     baseline, result = compare_run({**run, 'phases': [before, after]}, require_captures=True)['phases']
     evidence = {'run_id': run['run_id'], 'baseline': baseline['passed_count'],
                 'retest': result['passed_count'], 'goals': result['total'],
@@ -711,9 +731,7 @@ def _score_repair_trial(run, candidate):
         return {**evidence, 'status': 'already_passed', 'detail': '故障基线中的目标已全部满足。'}
     commands = result['commands']
     changed_devices = {change['device'] for change in result['changes']}
-    if (not isinstance(commands, dict) or not commands
-            or any(not isinstance(lines, list) or not lines or not all(isinstance(line, str) and line.strip() for line in lines)
-                   for lines in commands.values())):
+    if not _recorded_commands(commands):
         return {**evidence, 'status': 'needs_evidence', 'detail': '需要实际执行的修复命令。'}
     for device, lines in commands.items():
         old = before['observations'].get(device, {})
@@ -722,6 +740,12 @@ def _score_repair_trial(run, candidate):
             return {**evidence, 'status': 'needs_evidence', 'detail': f'{device} 缺少与命令对应的配置或接口状态变化。'}
     return {**evidence, 'status': 'effective' if result['status'] == 'passed' else 'ineffective',
             'executed_devices': sorted(commands)}
+
+
+def _repair_trial_counts(rows):
+    counts = Counter(row['status'] for row in rows)
+    return {'counts': dict(counts),
+            'repair_effectiveness': score(counts['effective'], counts['effective'] + counts['ineffective'])}
 
 
 def repair_trials(manifest_path):
@@ -734,6 +758,8 @@ def repair_trials(manifest_path):
         if not isinstance(trial, dict) or not all(
                 isinstance(trial.get(key), str) and trial[key].strip() for key in ('case_id', 'run', 'candidate')):
             raise ValueError('每项须包含 case_id、run 和 candidate。')
+        if 'plan' in trial and not isinstance(trial['plan'], dict):
+            raise ValueError('事先登记的 plan 须为对象。')
         case_id = trial['case_id']
         if case_id in case_ids:
             raise ValueError(f'案例编号重复：{case_id}')
@@ -751,12 +777,14 @@ def repair_trials(manifest_path):
             raise ValueError(f'同一实验运行记录重复：{run_id}')
         run_ids.add(run_id)
         try:
-            rows.append({**trial, **_score_repair_trial(run, trial['candidate'])})
+            rows.append({**trial, **_score_repair_trial(run, trial['candidate'], trial.get('plan'))})
         except (KeyError, TypeError, AttributeError, ValueError) as error:
             rows.append({**trial, 'run_id': run_id, 'status': 'needs_evidence', 'detail': str(error)})
-    counts = Counter(row['status'] for row in rows)
-    return {'cases': rows, 'counts': dict(counts),
-            'repair_effectiveness': score(counts['effective'], counts['effective'] + counts['ineffective'])}
+    report = {'cases': rows, **_repair_trial_counts(rows)}
+    registered = [row for row in rows if 'plan' in row]
+    if registered:
+        report['registered_trials'] = _repair_trial_counts(registered)
+    return report
 
 
 def paired_records(report):
