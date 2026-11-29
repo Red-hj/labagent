@@ -353,6 +353,39 @@ class BEvaluationTests(unittest.TestCase):
                 self.assertEqual(failed['status'], 'needs_evidence')
                 self.assertIn('顺序' if change == 'execution_time' else '目标或故障基线', failed['detail'])
 
+    def test_register_repair_binds_a_reviewed_suggestion_before_retest(self):
+        with TemporaryDirectory(dir=ROOT / 'runtime') as directory:
+            folder = Path(directory)
+            source = folder / 'run.json'
+            cases = folder / 'cases.json'
+            output = folder / 'plans' / 'plan.json'
+            suggestions = folder / 'suggestions.jsonl'
+            run = b.read(b.DATA / 'examples/frr_repair_run.json')
+            baseline, retest = run['phases'][0], run['phases'][-1]
+            b.write(source, {**run, 'phases': [baseline]})
+            b.write(cases, {'trials': [{'case_id': 'live-01', 'run': source.name}]})
+            request, = b.prepare_repair_inputs(cases)
+            proposal = {'case_id': 'live-01', 'baseline_fingerprint': request['baseline_fingerprint'],
+                        'received_at': baseline['captured_at'], 'commands': retest['commands']}
+            for changes, error in (({'baseline_fingerprint': 'other'}, '基线或实验目标'),
+                                   ({'received_at': '2000-01-01T00:00:00+00:00'}, '接收时间'),
+                                   ({'commands': {'R4': ['configure terminal']}}, '可登记命令'),
+                                   ({'request_error': 'timeout'}, '可登记命令')):
+                suggestions.write_text(json.dumps({**proposal, **changes}) + '\n', encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, error):
+                    b.register_repair(cases, suggestions, output, 'live-01')
+            suggestions.write_text(json.dumps(proposal) + '\n', encoding='utf-8')
+            registered = b.register_repair(cases, suggestions, output, 'live-01')
+            trial, = registered['trials']
+            self.assertEqual((output.parent / trial['run']).resolve(), source)
+            self.assertEqual(trial['plan']['commands'], proposal['commands'])
+            self.assertEqual(trial['candidate'], 'model-retest')
+            self.assertEqual(trial['plan']['baseline_fingerprint'], proposal['baseline_fingerprint'])
+            self.assertFalse(output.exists())
+            b.write(source, run)
+            with self.assertRaisesRegex(ValueError, '尚未复测'):
+                b.register_repair(cases, suggestions, output, 'live-01')
+
     def test_repair_model_sends_only_fault_material_and_retains_invalid_or_missing_suggestions(self):
         with TemporaryDirectory(dir=ROOT / 'runtime') as directory:
             folder = Path(directory)
