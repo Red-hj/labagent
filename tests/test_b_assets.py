@@ -296,6 +296,52 @@ class BEvaluationTests(unittest.TestCase):
             self.assertIn('顺序', result['cases'][1]['detail'])
             self.assertIn('与事先登记的方案不同', result['cases'][2]['detail'])
 
+    def test_repair_inputs_exclude_answers_and_bind_the_current_baseline_and_goals(self):
+        runtime = ROOT / 'runtime'
+        runtime.mkdir(exist_ok=True)
+        sample = b.DATA / 'examples/frr_repair_run.json'
+        with TemporaryDirectory(dir=runtime) as directory:
+            folder = Path(directory)
+            record = b.read(sample)
+            before, after = record['phases'][0], record['phases'][-1]
+            record['goals'][0]['answer'] = 'reference answer'
+            before['observations']['R1']['reference_repair'] = 'unavailable to the diagnostician'
+            baseline_file = folder / 'observation.json'
+            manifest = folder / 'cases.json'
+            trial = {'case_id': 'case-01', 'run': baseline_file.name}
+            b.write(baseline_file, {**record, 'phases': [before]})
+            b.write(manifest, {'trials': [trial]})
+            request, = b.prepare_repair_inputs(manifest)
+            self.assertEqual(set(request), {'case_id', 'baseline_fingerprint', 'input'})
+            self.assertEqual(set(request['input']), {'goals', 'observations'})
+            self.assertNotIn('answer', request['input']['goals'][0])
+            self.assertNotIn('reference_repair', request['input']['observations']['R1'])
+            self.assertNotIn('commands', request['input'])
+            self.assertEqual(request['input']['observations']['R1']['config'], before['observations']['R1']['config'])
+
+            after['execution_started_at'] = before['captured_at']
+            b.write(baseline_file, record)
+            self.assertEqual(b.prepare_repair_inputs(manifest), [request])
+            plan = {'registered_at': before['captured_at'], 'commands': after['commands'],
+                    'baseline_fingerprint': request['baseline_fingerprint']}
+            b.write(manifest, {'trials': [{**trial, 'candidate': after['id'], 'plan': plan}]})
+            report = b.repair_trials(manifest)
+            self.assertEqual(report['registered_trials']['repair_effectiveness'], b.score(1, 1))
+
+            for change in ('goal', 'baseline', 'execution_time'):
+                edited = b.read(baseline_file)
+                if change == 'goal':
+                    edited['goals'][0]['count'] = 99
+                elif change == 'baseline':
+                    edited['phases'][0]['observations']['R1']['config'] += '\n! replaced baseline'
+                else:
+                    edited['phases'][-1]['execution_started_at'] = record['started_at']
+                b.write(folder / 'edited.json', edited)
+                b.write(manifest, {'trials': [{**trial, 'run': 'edited.json', 'candidate': after['id'], 'plan': plan}]})
+                failed, = b.repair_trials(manifest)['cases']
+                self.assertEqual(failed['status'], 'needs_evidence')
+                self.assertIn('顺序' if change == 'execution_time' else '目标或故障基线', failed['detail'])
+
     def test_strict_judgment_detects_wrong_side_missing_answer_and_extra_finding(self):
         expected = {'status': 'fault_found', 'findings': [{'code': 'AREA_POLICY_VIOLATION', 'link_id': 'L1', 'devices': ['R2']}], 'unknowns': []}
         bad = {**expected, 'findings': [{**expected['findings'][0], 'devices': ['R1']}]}
