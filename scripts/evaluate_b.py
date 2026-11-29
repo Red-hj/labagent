@@ -992,14 +992,9 @@ def register_repair(manifest_path, suggestions_path, output, case_id):
     return {'trials': [entry]}
 
 
-def _repair_sequence_run(manifest_path, trials):
-    if not 2 <= len(trials) <= 6:
-        raise ValueError('连续修复需要两至六步。')
-    paths = {(manifest_path.parent / trial['run']).resolve() for trial in trials}
-    if len(paths) != 1:
-        raise ValueError('连续修复的各步须引用同一份运行记录。')
-    path, = paths
-    run = read(path)
+def _check_repair_sequence(run, trials, *, minimum=2):
+    if not minimum <= len(trials) <= 6:
+        raise ValueError(f'连续修复需要 {minimum} 至 6 步。')
     if not isinstance(run, dict) or not isinstance(run.get('phases'), list) or not isinstance(run.get('goals'), list):
         raise ValueError('运行记录缺少实验阶段或目标。')
     stage_ids = ['baseline']
@@ -1012,7 +1007,42 @@ def _repair_sequence_run(manifest_path, trials):
         stage_ids.append(trial['candidate'])
     if [phase.get('id') for phase in run['phases']] != stage_ids:
         raise ValueError('连续修复清单须按顺序覆盖运行记录的所有阶段。')
+
+
+def _repair_sequence_run(manifest_path, trials):
+    paths = {(manifest_path.parent / trial['run']).resolve() for trial in trials}
+    if len(paths) != 1:
+        raise ValueError('连续修复的各步须引用同一份运行记录。')
+    path, = paths
+    run = read(path)
+    _check_repair_sequence(run, trials)
     return run
+
+
+def _repair_trial_row(trial, run, suggestions):
+    if suggestions is not None:
+        trial = {**trial, 'suggestion_match': 'missing' if trial['case_id'] not in suggestions else 'needs_evidence'}
+    try:
+        baseline_phase = trial.get('baseline_phase', 'baseline')
+        row = {**trial, **_score_repair_trial(run, trial['candidate'], trial.get('plan'), baseline_phase=baseline_phase)}
+        if suggestions is not None:
+            row['suggestion_match'] = _suggestion_match(suggestions.get(trial['case_id']), trial.get('plan'),
+                                                       _repair_phase(run, baseline_phase)['captured_at'])
+        return row
+    except (KeyError, TypeError, AttributeError, IndexError, ValueError) as error:
+        return {**trial, 'run_id': run['run_id'], 'status': 'needs_evidence', 'detail': str(error)}
+
+
+def _repair_sequence_summary(run, rows, has_suggestions):
+    measured = all(row['status'] in {'effective', 'ineffective'} for row in rows)
+    outcome = rows[-1]['status'] if measured else 'needs_evidence'
+    summary = {'run_id': run['run_id'], 'status': outcome,
+               'goal_progress': [rows[0].get('baseline'), *(row.get('retest') for row in rows)],
+               'goals': len(run['goals']), **_repair_trial_counts([{'status': outcome}])}
+    if has_suggestions:
+        summary['suggestion_match'] = 'matched' if measured and all(
+            row['suggestion_match'] == 'matched' for row in rows) else 'incomplete'
+    return summary
 
 
 def repair_trials(manifest_path, suggestions_path=None, *, sequence=False):
@@ -1038,16 +1068,7 @@ def repair_trials(manifest_path, suggestions_path=None, *, sequence=False):
         if not sequence and run_id in run_ids:
             raise ValueError(f'同一实验运行记录重复：{run_id}')
         run_ids.add(run_id)
-        try:
-            baseline_phase = trial.get('baseline_phase', 'baseline')
-            row = {**trial, **_score_repair_trial(run, trial['candidate'], trial.get('plan'),
-                                                baseline_phase=baseline_phase)}
-            if suggestions is not None:
-                row['suggestion_match'] = _suggestion_match(suggestions.get(trial['case_id']), trial.get('plan'),
-                                                           _repair_phase(run, baseline_phase)['captured_at'])
-            rows.append(row)
-        except (KeyError, TypeError, AttributeError, IndexError, ValueError) as error:
-            rows.append({**trial, 'run_id': run_id, 'status': 'needs_evidence', 'detail': str(error)})
+        rows.append(_repair_trial_row(trial, run, suggestions))
     report = {'cases': rows, **_repair_trial_counts(rows)}
     registered = [row for row in rows if 'plan' in row]
     if registered:
@@ -1062,15 +1083,105 @@ def repair_trials(manifest_path, suggestions_path=None, *, sequence=False):
             **_repair_trial_counts(row for row in rows if row['suggestion_match'] == 'matched'),
         }
     if sequence:
-        measured = all(row['status'] in {'effective', 'ineffective'} for row in rows)
-        outcome = rows[-1]['status'] if measured else 'needs_evidence'
-        summary = {'run_id': shared_run.get('run_id'), 'status': outcome,
-                   'goal_progress': [rows[0].get('baseline'), *(row.get('retest') for row in rows)],
-                   'goals': len(shared_run['goals']), **_repair_trial_counts([{'status': outcome}])}
-        if suggestions is not None:
-            summary['suggestion_match'] = 'matched' if measured and all(
-                row['suggestion_match'] == 'matched' for row in rows) else 'incomplete'
-        report['sequence'] = summary
+        report['sequence'] = _repair_sequence_summary(shared_run, rows, suggestions is not None)
+    return report
+
+
+def _pending_repair(run, suggestions_by_baseline, executed_cases):
+    latest = run['phases'][-1]
+    fingerprint = _repair_baseline_fingerprint(run['goals'], latest)
+    captured = datetime.fromisoformat(latest['captured_at'])
+    eligible = []
+    for suggestion in suggestions_by_baseline.get(fingerprint, []):
+        if suggestion['case_id'] in executed_cases:
+            continue
+        try:
+            if datetime.fromisoformat(suggestion['received_at']) >= captured:
+                eligible.append(suggestion)
+        except (KeyError, TypeError, ValueError):
+            continue
+    if len(eligible) != 1:
+        return None
+    suggestion, = eligible
+    missing = suggestion.get('missing_evidence')
+    if (not suggestion.get('request_error') and suggestion.get('commands') == {}
+            and isinstance(missing, list) and missing and all(isinstance(item, str) and item.strip() for item in missing)):
+        return {'case_id': suggestion['case_id'], 'missing_evidence': missing}
+    return None
+
+
+def repair_batch(manifest_path, roster_path, suggestions_path=None):
+    roster = _repair_manifest(roster_path, ('case_id', 'run'))
+    trials = _repair_manifest(manifest_path, ('case_id', 'run', 'candidate'), allow_empty=True)
+    suggestions = _repair_suggestions(suggestions_path) if suggestions_path is not None else None
+    by_baseline = defaultdict(list)
+    for suggestion in (suggestions or {}).values():
+        fingerprint = suggestion.get('baseline_fingerprint')
+        if isinstance(fingerprint, str):
+            by_baseline[fingerprint].append(suggestion)
+
+    paths = [(roster_path.parent / entry['run']).resolve() for entry in roster]
+    if len(set(paths)) != len(paths):
+        raise ValueError('批次名单中的运行记录路径重复。')
+    groups = {path: [] for path in paths}
+    for trial in trials:
+        path = (manifest_path.parent / trial['run']).resolve()
+        if path not in groups:
+            raise ValueError(f'执行条目 {trial["case_id"]} 未在批次名单登记。')
+        groups[path].append(trial)
+
+    runs, run_ids = [], set()
+    executed_cases = {trial['case_id'] for trial in trials}
+    for entry, path in zip(roster, paths):
+        row = dict(entry)
+        try:
+            run = read(path)
+            run_id = run['run_id']
+            if not isinstance(run_id, str) or not run_id.strip():
+                raise ValueError('缺少实验运行编号。')
+        except (OSError, KeyError, TypeError, ValueError) as error:
+            runs.append({**row, 'status': 'needs_evidence', 'detail': str(error)})
+            continue
+        if run_id in run_ids:
+            raise ValueError(f'批次中的运行编号重复：{run_id}')
+        run_ids.add(run_id)
+        row['run_id'] = run_id
+        steps = groups[path]
+        try:
+            if run.get('kind') != RUN_KIND or run.get('schema_version') != 1 or not 1 <= len(run['goals']) <= 8:
+                raise ValueError('请选择带实验目标的 LabAgent 运行记录。')
+            if steps:
+                _check_repair_sequence(run, steps, minimum=1)
+                measured = [_repair_trial_row(trial, run, suggestions) for trial in steps]
+                row.update(_repair_sequence_summary(run, measured, suggestions is not None), steps=measured)
+            else:
+                baseline = _repair_phase(run, 'baseline')
+                if len(run['phases']) != 1:
+                    raise ValueError('运行记录有复测阶段但缺少登记计划。')
+                if datetime.fromisoformat(baseline['captured_at']).tzinfo is None:
+                    raise ValueError('故障采集时间须包含时区。')
+                checks = evaluate_phase(run['goals'], baseline, require_captures=True)
+                passed = sum(check['passed'] for check in checks)
+                row.update(status='already_passed' if passed == len(checks) else 'not_executed',
+                           goal_progress=[passed], goals=len(checks), steps=[])
+            if row['status'] in {'ineffective', 'not_executed'}:
+                pending = _pending_repair(run, by_baseline, executed_cases)
+                if pending is not None:
+                    row['pending'] = pending
+                    if row['status'] == 'not_executed':
+                        row['status'] = 'needs_information'
+        except (KeyError, TypeError, AttributeError, IndexError, ValueError) as error:
+            row.update(status='needs_evidence', detail=str(error))
+        runs.append(row)
+
+    report = {'runs': runs, **_repair_trial_counts(runs)}
+    totals = report['counts']
+    report['execution_coverage'] = score(totals.get('effective', 0) + totals.get('ineffective', 0), len(runs))
+    report['goal_completion'] = score(totals.get('effective', 0) + totals.get('already_passed', 0), len(runs))
+    report['partial_progress'] = sum(row['status'] == 'ineffective'
+                                     and row['goal_progress'][-1] > row['goal_progress'][0] for row in runs)
+    if suggestions is not None:
+        report['model_suggestions'] = _repair_trial_counts(row for row in runs if row.get('suggestion_match') == 'matched')
     return report
 
 
@@ -1160,7 +1271,9 @@ def main():
     parser.add_argument('--trials', type=Path, help='repair tasks: local experiment manifest')
     parser.add_argument('--suggestions', type=Path, help='saved model repair suggestions JSONL')
     parser.add_argument('--case-id', help='register-repair: reviewed case to register')
-    parser.add_argument('--sequence', action='store_true', help='repair-trials: score consecutive steps in one run')
+    repair_scope = parser.add_mutually_exclusive_group()
+    repair_scope.add_argument('--sequence', action='store_true', help='repair-trials: score consecutive steps in one run')
+    repair_scope.add_argument('--batch-cases', type=Path, help='repair-trials: initial roster of independent runs')
     repair_prompt = parser.add_mutually_exclusive_group()
     repair_prompt.add_argument('--checked-goals', action='store_true',
                                help='run-repair-model: include goal status checked from baseline observations')
@@ -1196,8 +1309,8 @@ def main():
         run_model(args.output, args.mode, limit=args.limit, max_tokens=args.max_tokens,
                   execute=args.execute, benchmark_dir=args.benchmark_dir, link_evidence=args.link_evidence)
         return 0
-    if args.sequence and args.task != 'repair-trials':
-        parser.error('--sequence 仅用于 repair-trials')
+    if (args.sequence or args.batch_cases is not None) and args.task != 'repair-trials':
+        parser.error('--sequence 和 --batch-cases 仅用于 repair-trials')
     if args.suggestions is not None and args.task not in {'repair-trials', 'register-repair'}:
         parser.error('--suggestions 仅用于 repair-trials / register-repair')
     if args.task == 'register-repair' and (not args.case_id or args.suggestions is None or args.execute):
@@ -1247,7 +1360,10 @@ def main():
                 contents = json.dumps(manifest, ensure_ascii=False, indent=2)
                 message = f'已登记 {args.case_id}，复测阶段编号为 {manifest["trials"][0]["candidate"]}'
             else:
-                report = repair_trials(args.trials, args.suggestions, sequence=args.sequence)
+                if args.batch_cases is not None:
+                    report = repair_batch(args.trials, args.batch_cases, args.suggestions)
+                else:
+                    report = repair_trials(args.trials, args.suggestions, sequence=args.sequence)
                 contents = json.dumps(report, ensure_ascii=False, indent=2)
                 outcome = report['sequence'] if args.sequence else report
                 message = f'实际修复：{metric_text(outcome["repair_effectiveness"])}'

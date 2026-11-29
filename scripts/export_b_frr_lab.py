@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import sys
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -75,14 +76,15 @@ def phase(folder, case_id):
     area_fault = partial or (fault and case_id in {'lab_02', 'lab_02_backup', 'lab_02_partial'})
     for router in ROUTERS:
         config = text(folder, f'{router}-config.txt')
-        transit = re.search(r'^interface transit\n((?: +[^\n]+\n)+)', config, re.M)
-        area = '0.0.0.1' if area_fault and router == 'R2' else '0.0.0.0'
-        if not transit or f'ip ospf area {area}' not in {line.strip() for line in transit[1].splitlines()}:
-            raise ValueError(f'{folder.name}/{router} 的互联接口区域与预期不符')
         interface_output = text(folder, f'{router}-transit-link.txt').splitlines()[0]
-        expected_up = not (fault and case_id in {'lab_03', 'lab_02_partial'} and router == 'R2')
-        if interface_admin_up(interface_output, 'transit') != expected_up:
-            raise ValueError(f'{folder.name}/{router} 的接口管理状态与预期不符')
+        if case_id is not None:
+            transit = re.search(r'^interface transit\n((?: +[^\n]+\n)+)', config, re.M)
+            area = '0.0.0.1' if area_fault and router == 'R2' else '0.0.0.0'
+            if not transit or f'ip ospf area {area}' not in {line.strip() for line in transit[1].splitlines()}:
+                raise ValueError(f'{folder.name}/{router} 的互联接口区域与预期不符')
+            expected_up = not (fault and case_id in {'lab_03', 'lab_02_partial'} and router == 'R2')
+            if interface_admin_up(interface_output, 'transit') != expected_up:
+                raise ValueError(f'{folder.name}/{router} 的接口管理状态与预期不符')
         neighbors = json.loads(text(folder, f'{router}-neighbors.json'))
         routes = json.loads(text(folder, f'{router}-routes.json'))
         if not isinstance(neighbors.get('neighbors'), dict) or not routes:
@@ -105,14 +107,15 @@ def phase(folder, case_id):
         }
     for device, key, target, _ in PINGS:
         output = text(folder, f'{key}.txt')
-        matches = [row for row in parse_ping_records(output.splitlines()) if row['target'] == target]
-        direct_available = (case_id == 'lab_02' or partial) and key == 'R1-direct-ping'
-        should_pass = not (fault or partial) or backup or direct_available
-        exit_code = int(text(folder, f'{key}.txt.exit'))
-        if len(matches) != 1 or (should_pass and (matches[0]['sent'], matches[0]['received'], exit_code) != (5, 5, 0)) or (
-            not should_pass and (matches[0]['received'] != 0 or exit_code == 0)
-        ):
-            raise ValueError(f'{folder.name}/{key} 的收发统计与实验预期不符')
+        if case_id is not None:
+            matches = [row for row in parse_ping_records(output.splitlines()) if row['target'] == target]
+            direct_available = (case_id == 'lab_02' or partial) and key == 'R1-direct-ping'
+            should_pass = not (fault or partial) or backup or direct_available
+            exit_code = int(text(folder, f'{key}.txt.exit'))
+            if len(matches) != 1 or (should_pass and (matches[0]['sent'], matches[0]['received'], exit_code) != (5, 5, 0)) or (
+                not should_pass and (matches[0]['received'] != 0 or exit_code == 0)
+            ):
+                raise ValueError(f'{folder.name}/{key} 的收发统计与实验预期不符')
         observations.setdefault(device, {'config': ''}).setdefault('pings', {})[key] = output
     return {'captured_at': stamp(folder, 'captured-at.txt').isoformat(), 'observations': observations}
 
@@ -158,12 +161,82 @@ def export_capture(folder):
     return run, comparison
 
 
+REVIEWED_STAGES = {
+    'link': ['baseline', 'link-restored'],
+    'area': ['baseline', 'area-restored'],
+    'combined': ['baseline', 'link-restored', 'area-restored'],
+}
+
+
+def export_reviewed_capture(folder, output, stage, goals_path=None):
+    if text(folder, 'case.txt').strip() != 'reviewed':
+        raise ValueError('分步导出需要 reviewed 模式的采集目录。')
+    order = REVIEWED_STAGES[text(folder, 'reviewed-profile.txt').strip()]
+    started = stamp(folder, 'started-at.txt')
+    capture_id = text(folder, 'reviewed-id.txt').strip()
+    run_id = f'{capture_id}-{started:%Y%m%dT%H%M%S%f}'
+    if stage == 'baseline':
+        if goals_path is None:
+            raise ValueError('首次导出需要在实验前保存的目标文件。')
+        goals = json.loads(goals_path.read_text(encoding='utf-8-sig'))
+        if not isinstance(goals, list) or not 1 <= len(goals) <= 8:
+            raise ValueError('需要 1 至 8 项实验目标。')
+        version = text(folder, 'frr-version.txt').splitlines()[0].removeprefix('ospfd version ')
+        run = {'kind': RUN_KIND, 'schema_version': 1, 'run_id': run_id,
+               'title': 'FRRouting 复核后执行的隔离实验', 'started_at': started.isoformat(),
+               'environment': {'engine': f'FRRouting {version}', 'source': '隔离 Linux 网络命名空间实测'},
+               'goals': goals, 'phases': []}
+        captured = phase(folder / 'fault', None)
+        if not started <= datetime.fromisoformat(captured['captured_at']) <= stamp(folder, 'baseline-ready.txt'):
+            raise ValueError('故障基线的采集时间顺序有误。')
+        step = {**captured, 'id': stage, 'title': '故障基线', 'commands': {}}
+    else:
+        if goals_path is not None:
+            raise ValueError('后续阶段沿用原运行记录的目标。')
+        run = json.loads(output.read_text(encoding='utf-8-sig'))
+        if run.get('kind') != RUN_KIND or run.get('schema_version') != 1 or run.get('run_id') != run_id:
+            raise ValueError('请选择同一实验已经导出的运行记录。')
+        device = text(folder, f'{stage}-device.txt').strip()
+        if device not in ROUTERS:
+            raise ValueError('缺少可核对的实际执行设备。')
+        captured = phase(folder / stage, None)
+        execution, completed = (stamp(folder, f'{stage}-{name}.txt') for name in ('execution-started', 'completed'))
+        previous = datetime.fromisoformat(run['phases'][-1]['captured_at'])
+        if not previous <= execution < datetime.fromisoformat(captured['captured_at']) <= completed:
+            raise ValueError('执行与复测采集的时间顺序有误。')
+        step = {**captured, 'id': stage, 'title': stage, 'execution_started_at': execution.isoformat(),
+                'commands': {device: text(folder, f'{stage}-issued.txt').splitlines()}}
+    stages = [item['id'] for item in run['phases']] + [stage]
+    if stages != order[:len(stages)]:
+        raise ValueError('请按本实验的实际顺序追加复测阶段。')
+    checks = evaluate_phase(run['goals'], step, require_captures=True)
+    run['phases'].append(step)
+    contents = json.dumps(run, ensure_ascii=False, indent=2) + '\n'
+    if stage == 'baseline':
+        with output.open('x', encoding='utf-8') as file:
+            file.write(contents)
+    else:
+        with TemporaryDirectory(dir=output.parent) as directory:
+            temporary = Path(directory) / output.name
+            temporary.write_text(contents, encoding='utf-8')
+            temporary.replace(output)
+    return sum(item['passed'] for item in checks), len(checks)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('capture', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--stage', choices=('baseline', 'link-restored', 'area-restored'))
+    parser.add_argument('--goals', type=Path)
     args = parser.parse_args()
     try:
+        if args.stage is not None:
+            passed, total = export_reviewed_capture(args.capture, args.output, args.stage, args.goals)
+            print(f'{args.stage} {passed}/{total}')
+            return
+        if args.goals is not None:
+            parser.error('--goals 需要和 --stage baseline 一起使用')
         run, comparison = export_capture(args.capture)
         with args.output.open('x', encoding='utf-8') as file:
             json.dump(run, file, ensure_ascii=False, indent=2)

@@ -543,6 +543,70 @@ class BEvaluationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '上一步的复测作为基线'):
                 b.repair_trials(manifest, suggestions, sequence=True)
 
+    def test_repair_batch_keeps_partial_and_unexecuted_cases_in_fixed_roster(self):
+        with TemporaryDirectory(dir=ROOT / 'runtime') as directory:
+            folder = Path(directory)
+            manifest, roster, suggestions = (folder / name for name in ('plans.json', 'roster.json', 'model.jsonl'))
+            entries, plans, responses = [], [], []
+            for number, size in enumerate((3, 2, 1), 1):
+                case_id = f'case-{number}'
+                run = b.read(b.DATA / 'examples/frr_lab02_partial.json')
+                run['run_id'] = f'run-{number}'
+                run['phases'] = run['phases'][:size]
+                for phase in run['phases']:
+                    old = b.datetime.fromisoformat(phase['captured_at'])
+                    phase['captured_at'] = (old + timedelta(minutes=number)).isoformat()
+                path = f'{case_id}.json'
+                for index, (before, after) in enumerate(zip(run['phases'], run['phases'][1:]), 1):
+                    source = b.datetime.fromisoformat(before['captured_at'])
+                    after['execution_started_at'] = (source + timedelta(seconds=2)).isoformat()
+                    plan = {'baseline_fingerprint': b._repair_baseline_fingerprint(run['goals'], before),
+                            'registered_at': (source + timedelta(seconds=1)).isoformat(), 'commands': after['commands']}
+                    step_id = f'{case_id}-step-{index}'
+                    plans.append({'case_id': step_id, 'run': path, 'baseline_phase': before['id'],
+                                  'candidate': after['id'], 'plan': plan})
+                    responses.append({**plan, 'case_id': step_id, 'received_at': before['captured_at']})
+                if size < 3:
+                    latest = run['phases'][-1]
+                    responses.append({'case_id': f'{case_id}-pending', 'commands': {}, 'missing_evidence': ['实验目标'],
+                                      'baseline_fingerprint': b._repair_baseline_fingerprint(run['goals'], latest),
+                                      'received_at': latest['captured_at']})
+                b.write(folder / path, run)
+                entries.append({'case_id': case_id, 'run': path})
+            entries.append({'case_id': 'case-4', 'run': 'missing.json'})
+            b.write(roster, {'trials': entries})
+            b.write(manifest, {'trials': plans})
+            suggestions.write_text(''.join(json.dumps(row) + '\n' for row in responses), encoding='utf-8')
+            report = b.repair_batch(manifest, roster, suggestions)
+            self.assertEqual([row['status'] for row in report['runs']],
+                             ['effective', 'ineffective', 'needs_information', 'needs_evidence'])
+            self.assertEqual(report['repair_effectiveness'], b.score(1, 2))
+            self.assertEqual(report['model_suggestions']['repair_effectiveness'], b.score(1, 2))
+            self.assertEqual(report['execution_coverage'], b.score(2, 4))
+            self.assertEqual(report['goal_completion'], b.score(1, 4))
+            self.assertEqual(report['partial_progress'], 1)
+            self.assertEqual(report['runs'][1]['pending']['case_id'], 'case-2-pending')
+            self.assertEqual(report['runs'][0]['goal_progress'], [0, 2, 8])
+            b.write(manifest, {'trials': [{**plans[0], 'run': 'not-on-roster.json'}]})
+            with self.assertRaisesRegex(ValueError, '未在批次名单'):
+                b.repair_batch(manifest, roster, suggestions)
+
+    def test_reviewed_capture_cannot_append_data_from_a_different_run(self):
+        from scripts.export_b_frr_lab import export_reviewed_capture
+
+        with TemporaryDirectory(dir=ROOT / 'runtime') as directory:
+            folder = Path(directory)
+            (folder / 'case.txt').write_text('reviewed\n', encoding='utf-8')
+            (folder / 'reviewed-profile.txt').write_text('combined\n', encoding='utf-8')
+            (folder / 'reviewed-id.txt').write_text('actual-run\n', encoding='utf-8')
+            (folder / 'started-at.txt').write_text('2026-11-29T10:00:00+00:00\n', encoding='utf-8')
+            output = folder / 'run.json'
+            original = {'kind': b.RUN_KIND, 'schema_version': 1, 'run_id': 'other-run'}
+            b.write(output, original)
+            with self.assertRaisesRegex(ValueError, '同一实验'):
+                export_reviewed_capture(folder, output, 'link-restored')
+            self.assertEqual(b.read(output), original)
+
     def test_repair_model_sends_only_fault_material_and_retains_invalid_or_missing_suggestions(self):
         with TemporaryDirectory(dir=ROOT / 'runtime') as directory:
             folder = Path(directory)
