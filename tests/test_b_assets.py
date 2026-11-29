@@ -220,6 +220,51 @@ class BEvaluationTests(unittest.TestCase):
                 b.reproduce(incomplete, direct, knowledge, benchmark_dir=pack, labels_path=labels)
             self.assertFalse(incomplete.exists())
 
+    def test_repair_trials_scores_the_selected_action_and_keeps_missing_evidence_visible(self):
+        runtime = ROOT / 'runtime'
+        runtime.mkdir(exist_ok=True)
+        sample = b.DATA / 'examples/frr_repair_run.json'
+        with TemporaryDirectory(dir=runtime) as directory:
+            folder = Path(directory)
+            trials = []
+            selected = (('fix', 'ospf'), ('partial', 'static'), ('missing', 'ospf'), ('healthy', 'ospf'), ('link', 'ospf'))
+            for case_id, candidate in selected:
+                record = b.read(sample)
+                record['run_id'] = case_id
+                phase = next(row for row in record['phases'] if row['id'] == candidate)
+                if case_id == 'missing':
+                    goal = next(item for item in record['goals'] if item['kind'] == 'ping')
+                    phase['observations'][goal['device']]['pings'][goal['id']] = 'PING output clipped'
+                if case_id == 'healthy':
+                    record['phases'][0]['observations'] = phase['observations']
+                if case_id == 'link':
+                    phase['commands'] = {'R3': ['ip link set dev eth0 up']}
+                    before = record['phases'][0]['observations']['R3']
+                    after = phase['observations']['R3']
+                    after['config'] = before['config']
+                    before['interfaces'] = {'eth0': '2: eth0: <BROADCAST> mtu 1500 state DOWN'}
+                    after['interfaces'] = {'eth0': '2: eth0: <BROADCAST,UP> mtu 1500 state UP'}
+                filename = f'{case_id}.json'
+                b.write(folder / filename, record)
+                trials.append({'case_id': case_id, 'run': filename, 'candidate': candidate})
+            manifest = folder / 'trials.json'
+            b.write(manifest, {'trials': trials})
+            report = b.repair_trials(manifest)
+            self.assertEqual(report['counts'], {'effective': 2, 'ineffective': 1, 'needs_evidence': 1, 'already_passed': 1})
+            self.assertEqual(report['repair_effectiveness'], b.score(2, 3))
+            fixed, incomplete, missing, healthy, link = report['cases']
+            self.assertEqual(link['executed_devices'], ['R3'])
+            self.assertEqual((fixed['baseline'], fixed['retest'], fixed['goals']), (1, 3, 3))
+            self.assertEqual((incomplete['retest'], incomplete['goals']), (1, 3))
+            self.assertTrue(incomplete['unmet_goals'])
+            self.assertIn('Ping 收发统计', missing['detail'])
+            self.assertEqual(healthy['baseline'], healthy['goals'])
+
+            same_run = {**trials[0], 'case_id': 'duplicate', 'candidate': 'static'}
+            b.write(manifest, {'trials': [trials[0], same_run]})
+            with self.assertRaisesRegex(ValueError, '实验运行记录重复'):
+                b.repair_trials(manifest)
+
     def test_strict_judgment_detects_wrong_side_missing_answer_and_extra_finding(self):
         expected = {'status': 'fault_found', 'findings': [{'code': 'AREA_POLICY_VIOLATION', 'link_id': 'L1', 'devices': ['R2']}], 'unknowns': []}
         bad = {**expected, 'findings': [{**expected['findings'][0], 'devices': ['R1']}]}

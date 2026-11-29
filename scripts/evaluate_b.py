@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from labagent import knowledge, model
 from labagent.engine import diagnose, validate
+from labagent.repair_lab import compare_run, interface_admin_up
 from labagent.parser import area_id, interface_id, ospf_bindings, parse_config
 
 DATA = ROOT / 'data'
@@ -676,6 +677,88 @@ def reproduce(output, direct_predictions, knowledge_predictions, *, benchmark_di
     return output / '对照表.md'
 
 
+def _observed_link_change(before, after, commands):
+    for command in commands:
+        match = re.fullmatch(r'ip link set (?:dev )?(\S+) (up|down)', ' '.join(command.split()))
+        if not match:
+            return False
+        interface, state = match.groups()
+        up = state == 'up'
+        try:
+            old = interface_admin_up(before.get('interfaces', {}).get(interface, ''), interface)
+            new = interface_admin_up(after.get('interfaces', {}).get(interface, ''), interface)
+        except (ValueError, TypeError):
+            return False
+        if old == up or new != up:
+            return False
+    return True
+
+
+def _score_repair_trial(run, candidate):
+    phases = run.get('phases', [])
+    selected = [phase for phase in phases if phase.get('id') == candidate]
+    if len(selected) != 1 or candidate == 'baseline':
+        raise ValueError('找不到唯一的已选修复方案。')
+    before, after = phases[0], selected[0]
+    times = [datetime.fromisoformat(phase['captured_at']) for phase in (before, after)]
+    if any(stamp.tzinfo is None for stamp in times) or times[0] >= times[1]:
+        raise ValueError('需要按时间先后采集带时区的故障基线和复测结果。')
+    baseline, result = compare_run({**run, 'phases': [before, after]}, require_captures=True)['phases']
+    evidence = {'run_id': run['run_id'], 'baseline': baseline['passed_count'],
+                'retest': result['passed_count'], 'goals': result['total'],
+                'unmet_goals': [check['id'] for check in result['checks'] if not check['passed']]}
+    if baseline['status'] == 'passed':
+        return {**evidence, 'status': 'already_passed', 'detail': '故障基线中的目标已全部满足。'}
+    commands = result['commands']
+    changed_devices = {change['device'] for change in result['changes']}
+    if (not isinstance(commands, dict) or not commands
+            or any(not isinstance(lines, list) or not lines or not all(isinstance(line, str) and line.strip() for line in lines)
+                   for lines in commands.values())):
+        return {**evidence, 'status': 'needs_evidence', 'detail': '需要实际执行的修复命令。'}
+    for device, lines in commands.items():
+        old = before['observations'].get(device, {})
+        new = after['observations'].get(device, {})
+        if device not in changed_devices and not _observed_link_change(old, new, lines):
+            return {**evidence, 'status': 'needs_evidence', 'detail': f'{device} 缺少与命令对应的配置或接口状态变化。'}
+    return {**evidence, 'status': 'effective' if result['status'] == 'passed' else 'ineffective',
+            'executed_devices': sorted(commands)}
+
+
+def repair_trials(manifest_path):
+    manifest = read(manifest_path)
+    trials = manifest.get('trials') if isinstance(manifest, dict) else None
+    if not isinstance(trials, list) or not trials:
+        raise ValueError('需要至少一个已选修复案例。')
+    case_ids, run_ids, rows = set(), set(), []
+    for trial in trials:
+        if not isinstance(trial, dict) or not all(
+                isinstance(trial.get(key), str) and trial[key].strip() for key in ('case_id', 'run', 'candidate')):
+            raise ValueError('每项须包含 case_id、run 和 candidate。')
+        case_id = trial['case_id']
+        if case_id in case_ids:
+            raise ValueError(f'案例编号重复：{case_id}')
+        case_ids.add(case_id)
+        path = manifest_path.parent / trial['run']
+        try:
+            run = read(path)
+            run_id = run.get('run_id') if isinstance(run, dict) else None
+            if not isinstance(run_id, str) or not run_id.strip():
+                raise ValueError('缺少实验运行编号。')
+        except (OSError, ValueError) as error:
+            rows.append({**trial, 'status': 'needs_evidence', 'detail': str(error)})
+            continue
+        if run_id in run_ids:
+            raise ValueError(f'同一实验运行记录重复：{run_id}')
+        run_ids.add(run_id)
+        try:
+            rows.append({**trial, **_score_repair_trial(run, trial['candidate'])})
+        except (KeyError, TypeError, AttributeError, ValueError) as error:
+            rows.append({**trial, 'run_id': run_id, 'status': 'needs_evidence', 'detail': str(error)})
+    counts = Counter(row['status'] for row in rows)
+    return {'cases': rows, 'counts': dict(counts),
+            'repair_effectiveness': score(counts['effective'], counts['effective'] + counts['ineffective'])}
+
+
 def paired_records(report):
     records = report['records']
     indexed = {row['case_id']: row for row in records}
@@ -743,7 +826,7 @@ def paired_comparison(baseline, variant):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('task', choices=('labs', 'benchmark', 'knowledge', 'import-knowledge', 'prepare-model', 'probe-model', 'run-model', 'compare', 'reproduce'))
+    parser.add_argument('task', choices=('labs', 'benchmark', 'knowledge', 'import-knowledge', 'prepare-model', 'probe-model', 'run-model', 'compare', 'reproduce', 'repair-trials'))
     parser.add_argument('--output', type=Path)
     parser.add_argument('--mode', choices=EVALUATION_MODES, default='rules')
     parser.add_argument('--predictions', type=Path)
@@ -759,6 +842,7 @@ def main():
                           help='prepare-model / run-model: include parsed evidence and link-by-link checks')
     parser.add_argument('--report', type=Path, action='append', default=[], help='compare: path to evaluation.json; repeat per mode or run')
     parser.add_argument('--paired', action='store_true', help='compare: two reports of the same mode, baseline first')
+    parser.add_argument('--trials', type=Path, help='repair-trials: manifest selecting one candidate per actual run')
     parser.add_argument('--limit', type=int, default=2, help='run-model: number of candidate cases, from 1 to 60')
     parser.add_argument('--max-tokens', type=int, default=800, help='run-model: per-request completion budget')
     parser.add_argument('--execute', action='store_true', help='run-model: actually call the configured model; otherwise print plan only')
@@ -803,6 +887,20 @@ def main():
                       benchmark_dir=args.benchmark_dir, labels_path=args.labels)
         except (OSError, ValueError) as error:
             parser.error(str(error))
+    elif args.task == 'repair-trials':
+        if args.trials is None:
+            parser.error('repair-trials 需要 --trials 指定复测清单')
+        try:
+            output = args.output.resolve()
+            if not output.is_relative_to((ROOT / 'runtime').resolve()):
+                raise ValueError('修复评测报告须放在项目 runtime/ 下。')
+            report = repair_trials(args.trials)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            with output.open('x', encoding='utf-8') as file:
+                file.write(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            parser.error(str(error))
+        print(f'实际修复：{metric_text(report["repair_effectiveness"])} → {output}')
     elif args.task == 'reproduce':
         if args.direct_predictions is None or args.knowledge_predictions is None:
             parser.error('reproduce 需要 --direct-predictions 和 --knowledge-predictions')
