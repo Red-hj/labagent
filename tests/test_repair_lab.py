@@ -1,7 +1,7 @@
 from copy import deepcopy
 import unittest
 
-from labagent.repair_lab import RUN_KIND, compare_run, route_to
+from labagent.repair_lab import RUN_KIND, compare_run, evaluate_phase, route_to
 from labagent.investigation import source_bundle,execute_tool,investigate
 from labagent.store import Store
 from labagent.report import generate_report
@@ -69,6 +69,21 @@ class RepairLabTests(unittest.TestCase):
         self.assertEqual([row["passed_count"] for row in result["phases"]],[1,1,3])
         self.assertEqual(result["recommended"],"ospf")
         self.assertIn("quay.io/frrouting/frr@sha256:",result["environment"]["image_digest"])
+
+    def test_explicit_area_goal_checks_only_the_named_interface(self):
+        goal = {'id': 'area', 'title': '骨干区域', 'device': 'R1', 'kind': 'ospf_interface_area',
+                'target': 'transit', 'expected': '0'}
+        prefix = 'frr version 10.2\ninterface lan\n ip ospf area 0\nexit\ninterface transit\n'
+        phase = {'observations': {'R1': {'config': prefix + ' ip ospf area 3\nexit\n'}}}
+        check, = evaluate_phase([goal], phase, require_captures=True)
+        self.assertFalse(check['passed'])
+        self.assertIn('Area 0.0.0.3', check['detail'])
+        phase['observations']['R1']['config'] = prefix + ' ip ospf area 0.0.0.0\nexit\n'
+        check, = evaluate_phase([goal], phase, require_captures=True)
+        self.assertTrue(check['passed'])
+        phase['observations']['R1']['config'] = prefix + ' ip ospf area 0\n ip ospf area 3\nexit\n'
+        with self.assertRaisesRegex(ValueError, '缺少可核对'):
+            evaluate_phase([goal], phase, require_captures=True)
 
     def test_area_mismatch_can_keep_connectivity_on_measured_backup_routes(self):
         path = Path(__file__).resolve().parents[1] / "data/examples/frr_lab02_backup.json"

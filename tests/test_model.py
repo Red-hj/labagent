@@ -5,6 +5,8 @@ import unittest
 from urllib.error import HTTPError
 from unittest.mock import patch
 
+from urllib.request import ProxyHandler
+
 from labagent.model import chat_completion, ModelError, NoRedirect, public_config
 
 ENV = {"LABAGENT_LLM_URL": "https://api.deepseek.com/chat/completions", "LABAGENT_LLM_MODEL": "deepseek-flash", "LABAGENT_LLM_KEY": "private-test-value"}
@@ -71,6 +73,16 @@ class ModelTests(unittest.TestCase):
             with patch.dict(os.environ, {key: value}), self.subTest(key=key), self.assertRaises(ModelError):
                 chat_completion([])
         self.opener.return_value.open.assert_not_called()
+
+    def test_loopback_model_bypasses_proxy_without_enabling_redirects(self):
+        self.reply(response())
+        with patch.dict(os.environ, {"LABAGENT_LLM_URL": "http://127.0.0.1:18455/v1/chat/completions",
+                                     "HTTP_PROXY": "http://external.invalid:9000"}):
+            chat_completion([])
+        proxy, redirects = self.opener.call_args.args
+        self.assertIsInstance(proxy, ProxyHandler)
+        self.assertEqual(proxy.proxies, {})
+        self.assertIsInstance(redirects, NoRedirect)
 
     def test_redirect_does_not_forward_credentials(self):
         with self.assertRaises(ModelError) as caught:

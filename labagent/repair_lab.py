@@ -5,6 +5,7 @@ import json
 import re
 
 from .connectivity import parse_ping_records
+from .parser import area_id
 from .runtime_parser import parse_linux_routes, select_route_records
 
 RUN_KIND = "labagent_repair_run"
@@ -30,7 +31,27 @@ def interface_admin_up(output, name):
     return "UP" in matches[0].split(",")
 
 
-def _route_protocol(goal, observed):
+def frr_interface_areas(config):
+    """Return interface-scoped area bindings from a FRRouting configuration."""
+    if not isinstance(config, str) or not re.search(r"^frr version \S+", config, re.M):
+        return {}
+    config = "\n".join(config.splitlines())
+    areas = {}
+    for block in re.finditer(r"^interface (\S+)[ \t]*\n((?:[ \t]+[^\n]+\n?)*)", config, re.M):
+        lines = re.findall(r"^[ \t]*ip ospf area (\S+)[ \t]*$", block[2], re.M)
+        if lines:
+            areas.setdefault(block[1], []).extend(lines)
+    result = {}
+    for name, lines in areas.items():
+        if len(lines) == 1:
+            try:
+                result[name] = area_id(lines[0])
+            except ValueError:
+                pass
+    return result
+
+
+def _route_protocol(goal, observed, *, require_captures=False):
     target = goal["target"]
     expected = goal["expected"].lower()
     has_linux_table = "kernel_route_output" in observed
@@ -51,6 +72,8 @@ def _route_protocol(goal, observed):
         kernel_rows = parse_linux_routes(raw)
     except ValueError:
         kernel_rows = None
+    if require_captures and (kernel_rows is None or not raw.strip()):
+        raise ValueError(f"{goal['device']} 缺少可核对的 Linux 主路由表。")
     lookup = network if network is not None else ipaddress.IPv4Address(target)
     chosen = select_route_records(kernel_rows, lookup, lowest_metric=True)
     kernel_protocols = {row["protocol"].lower() for row in chosen}
@@ -66,7 +89,7 @@ def _route_protocol(goal, observed):
     return passed and not link_down and kernel_protocols == {expected}, detail, evidence
 
 
-def evaluate_phase(goals, phase):
+def evaluate_phase(goals, phase, *, require_captures=False):
     checks = []
     observations = phase["observations"]
     for goal in goals:
@@ -76,11 +99,14 @@ def evaluate_phase(goals, phase):
             output = observed["pings"][goal["id"]]
             records = [row for row in parse_ping_records(output.splitlines()) if row["target"] == goal["target"]]
             passed = bool(records) and all(row["passed"] and row["sent"] == goal.get("count", 3) for row in records)
-            failure = "内核返回Network unreachable，目标不可达" if "network unreachable" in output.lower() else "测试未返回完整收发统计"
+            unreachable = re.search(r"\bnetwork (?:is )?unreachable\b", output, re.I)
+            if require_captures and not records and not unreachable:
+                raise ValueError(f"{goal['device']} 缺少到 {goal['target']} 的 Ping 收发统计。")
+            failure = "内核返回Network unreachable，目标不可达" if unreachable else "测试未返回完整收发统计"
             detail = f"{goal['device']} → {goal['target']}：" + (f"{records[-1]['sent']}发{records[-1]['received']}收" if records else failure)
             evidence = output
         elif kind == "route_protocol":
-            passed, detail, evidence = _route_protocol(goal, observed)
+            passed, detail, evidence = _route_protocol(goal, observed, require_captures=require_captures)
         elif kind == "ospf_neighbor":
             neighbors = observed["neighbors"]["neighbors"]
             rows = neighbors.get(goal["target"], [])
@@ -92,7 +118,19 @@ def evaluate_phase(goals, phase):
             evidence = observed["interfaces"][goal["target"]]
             passed = interface_admin_up(evidence, goal["target"])
             detail = f"{goal['device']} {goal['target']}：" + ("接口已启用" if passed else "接口被管理关闭")
+        elif kind == "ospf_interface_area":
+            evidence = observed.get("config", "")
+            target = goal["target"]
+            expected = area_id(str(goal["expected"]).strip())
+            actual = frr_interface_areas(evidence).get(target)
+            if actual is None and require_captures:
+                raise ValueError(f"{goal['device']} 的 {target} 缺少可核对的 FRRouting 接口区域配置。")
+            passed = actual == expected
+            area = f"当前 Area {actual}" if actual is not None else "当前区域未知"
+            detail = f"{goal['device']} {target} {area}，实验要求 Area {expected}。"
         elif kind in {"config_absent", "config_contains"}:
+            if require_captures and not observed["config"].strip():
+                raise ValueError(f"{goal['device']} 缺少当前配置原文。")
             matching = [line for line in observed["config"].splitlines() if line.strip().startswith(goal["target"])]
             passed = bool(matching) if kind == "config_contains" else not matching
             detail = ("配置包含：" + "；".join(matching)) if matching else "当前配置没有“" + goal["target"].strip() + "”"
@@ -104,7 +142,7 @@ def evaluate_phase(goals, phase):
     return checks
 
 
-def _compare_run(run):
+def _compare_run(run, *, require_captures=False):
     if not isinstance(run, dict) or run.get("kind") != RUN_KIND or run.get("schema_version") != 1:
         raise ValueError("请选择LabAgent实验运行记录JSON")
     goals, phases = run.get("goals"), run.get("phases")
@@ -115,7 +153,7 @@ def _compare_run(run):
     results = []
     baseline = phases[0]["observations"]
     for phase in phases:
-        checks = evaluate_phase(goals, phase)
+        checks = evaluate_phase(goals, phase, require_captures=require_captures)
         changes = []
         for device, observed in phase["observations"].items():
             before = baseline[device]["config"].splitlines()
@@ -133,9 +171,9 @@ def _compare_run(run):
             "environment": run["environment"], "phases": results, "recommended": recommended["id"] if recommended else None}
 
 
-def compare_run(run):
+def compare_run(run, *, require_captures=False):
     try:
-        return _compare_run(run)
+        return _compare_run(run, require_captures=require_captures)
     except (KeyError, TypeError, AttributeError) as error:
         raise ValueError("运行记录字段不完整，请提供实验工具导出的run.json") from error
 

@@ -1,4 +1,5 @@
 import importlib.util
+from datetime import timedelta
 import json
 import os
 from pathlib import Path
@@ -198,6 +199,384 @@ class BEvaluationTests(unittest.TestCase):
             self.assertEqual(report['metrics']['strict_case_agreement'], b.score(1, 1))
             self.assertEqual(report['manifest_sha256'], b.digest(pack / 'manifest.json'))
             self.assertEqual(report['labels_sha256'], b.digest(labels))
+            self.assertEqual(report['device_endpoint_counts']['findings'], dict.fromkeys(b.ENDPOINT_LABELS, 0))
+            self.assertIn('| 故障 · 设备端点命中 | 0 |', (output / '报告.md').read_text(encoding='utf8'))
+
+            predictions = json.dumps({'case_id': 'b001', **label}) + '\n'
+            direct, knowledge = folder / 'direct.jsonl', folder / 'knowledge.jsonl'
+            direct.write_text(predictions, encoding='utf-8')
+            knowledge.write_text(predictions, encoding='utf-8')
+            reproduced = folder / 'reproduced'
+            with patch.object(b.model, 'chat_completion', side_effect=AssertionError('unexpected model call')):
+                summary = b.reproduce(reproduced, direct, knowledge, benchmark_dir=pack, labels_path=labels)
+            self.assertIn('共 1 个候选案例', summary.read_text(encoding='utf-8'))
+            self.assertEqual({b.read(reproduced / mode / 'evaluation.json')['labels_sha256'] for mode in b.EVALUATION_MODES},
+                             {b.digest(labels)})
+            with self.assertRaises(FileExistsError):
+                b.reproduce(reproduced, direct, knowledge, benchmark_dir=pack, labels_path=labels)
+
+            knowledge.write_text(predictions * 2, encoding='utf-8')
+            incomplete = folder / 'incomplete'
+            with self.assertRaisesRegex(ValueError, '重复编号'):
+                b.reproduce(incomplete, direct, knowledge, benchmark_dir=pack, labels_path=labels)
+            self.assertFalse(incomplete.exists())
+
+    def test_repair_trials_scores_the_selected_action_and_keeps_missing_evidence_visible(self):
+        runtime = ROOT / 'runtime'
+        runtime.mkdir(exist_ok=True)
+        sample = b.DATA / 'examples/frr_repair_run.json'
+        with TemporaryDirectory(dir=runtime) as directory:
+            folder = Path(directory)
+            trials = []
+            selected = (('fix', 'ospf'), ('partial', 'static'), ('missing', 'ospf'), ('healthy', 'ospf'), ('link', 'ospf'))
+            for case_id, candidate in selected:
+                record = b.read(sample)
+                record['run_id'] = case_id
+                phase = next(row for row in record['phases'] if row['id'] == candidate)
+                if case_id == 'missing':
+                    goal = next(item for item in record['goals'] if item['kind'] == 'ping')
+                    phase['observations'][goal['device']]['pings'][goal['id']] = 'PING output clipped'
+                if case_id == 'healthy':
+                    record['phases'][0]['observations'] = phase['observations']
+                if case_id == 'link':
+                    phase['commands'] = {'R3': ['ip link set dev eth0 up']}
+                    before = record['phases'][0]['observations']['R3']
+                    after = phase['observations']['R3']
+                    after['config'] = before['config']
+                    before['interfaces'] = {'eth0': '2: eth0: <BROADCAST> mtu 1500 state DOWN'}
+                    after['interfaces'] = {'eth0': '2: eth0: <BROADCAST,UP> mtu 1500 state UP'}
+                filename = f'{case_id}.json'
+                b.write(folder / filename, record)
+                trials.append({'case_id': case_id, 'run': filename, 'candidate': candidate})
+            manifest = folder / 'trials.json'
+            b.write(manifest, {'trials': trials})
+            report = b.repair_trials(manifest)
+            self.assertEqual(report['counts'], {'effective': 2, 'ineffective': 1, 'needs_evidence': 1, 'already_passed': 1})
+            self.assertEqual(report['repair_effectiveness'], b.score(2, 3))
+            fixed, incomplete, missing, healthy, link = report['cases']
+            self.assertEqual(link['executed_devices'], ['R3'])
+            self.assertEqual((fixed['baseline'], fixed['retest'], fixed['goals']), (1, 3, 3))
+            self.assertEqual((incomplete['retest'], incomplete['goals']), (1, 3))
+            self.assertTrue(incomplete['unmet_goals'])
+            self.assertIn('Ping 收发统计', missing['detail'])
+            self.assertEqual(healthy['baseline'], healthy['goals'])
+
+            same_run = {**trials[0], 'case_id': 'duplicate', 'candidate': 'static'}
+            b.write(manifest, {'trials': [trials[0], same_run]})
+            with self.assertRaisesRegex(ValueError, '实验运行记录重复'):
+                b.repair_trials(manifest)
+
+    def test_registered_repair_trials_check_original_choices_and_time_order(self):
+        runtime = ROOT / 'runtime'
+        runtime.mkdir(exist_ok=True)
+        sample = b.DATA / 'examples/frr_repair_run.json'
+        with TemporaryDirectory(dir=runtime) as directory:
+            folder = Path(directory)
+            trials = []
+            for case_id in ('registered', 'late', 'changed', 'archive'):
+                run = b.read(sample)
+                run['run_id'] = case_id
+                candidate = 'static' if case_id == 'archive' else 'ospf'
+                chosen = next(phase for phase in run['phases'] if phase['id'] == candidate)
+                trial = {'case_id': case_id, 'run': f'{case_id}.json', 'candidate': candidate}
+                if case_id != 'archive':
+                    plan = {'registered_at': '2000-01-01T00:00:00+00:00', 'commands': chosen['commands']}
+                    if case_id == 'late':
+                        plan['registered_at'] = run['phases'][0]['captured_at']
+                    if case_id == 'changed':
+                        plan['commands'] = {'R3': ['interface lo']}
+                    trial['plan'] = plan
+                b.write(folder / trial['run'], run)
+                trials.append(trial)
+            manifest = folder / 'trials.json'
+            b.write(manifest, {'trials': trials})
+            result = b.repair_trials(manifest)
+            self.assertEqual(result['repair_effectiveness'], b.score(1, 2))
+            self.assertEqual(result['registered_trials']['repair_effectiveness'], b.score(1, 1))
+            self.assertEqual(result['registered_trials']['counts'], {'effective': 1, 'needs_evidence': 2})
+            self.assertIn('顺序', result['cases'][1]['detail'])
+            self.assertIn('与事先登记的方案不同', result['cases'][2]['detail'])
+
+    def test_repair_inputs_exclude_answers_and_bind_the_current_baseline_and_goals(self):
+        runtime = ROOT / 'runtime'
+        runtime.mkdir(exist_ok=True)
+        sample = b.DATA / 'examples/frr_repair_run.json'
+        with TemporaryDirectory(dir=runtime) as directory:
+            folder = Path(directory)
+            record = b.read(sample)
+            before, after = record['phases'][0], record['phases'][-1]
+            record['goals'][0]['answer'] = 'reference answer'
+            before['observations']['R1']['reference_repair'] = 'unavailable to the diagnostician'
+            baseline_file = folder / 'observation.json'
+            manifest = folder / 'cases.json'
+            trial = {'case_id': 'case-01', 'run': baseline_file.name}
+            b.write(baseline_file, {**record, 'phases': [before]})
+            b.write(manifest, {'trials': [trial]})
+            request, = b.prepare_repair_inputs(manifest)
+            self.assertEqual(set(request), {'case_id', 'baseline_fingerprint', 'input'})
+            self.assertEqual(set(request['input']), {'goals', 'observations'})
+            self.assertNotIn('answer', request['input']['goals'][0])
+            self.assertNotIn('reference_repair', request['input']['observations']['R1'])
+            self.assertNotIn('commands', request['input'])
+            self.assertEqual(request['input']['observations']['R1']['config'], before['observations']['R1']['config'])
+
+            checked, = b.prepare_repair_inputs(manifest, checked_goals=True)
+            self.assertEqual(checked['baseline_fingerprint'], request['baseline_fingerprint'])
+            goal_checks = checked['input'].pop('goal_checks')
+            self.assertEqual(checked, request)
+            self.assertEqual({row['id'] for row in goal_checks}, {goal['id'] for goal in record['goals']})
+            self.assertTrue(all(set(row) == {'id', 'status', 'detail'} for row in goal_checks))
+            self.assertEqual(sum(row['status'] == 'passed' for row in goal_checks), 1)
+
+            after['execution_started_at'] = before['captured_at']
+            b.write(baseline_file, record)
+            self.assertEqual(b.prepare_repair_inputs(manifest), [request])
+            plan = {'registered_at': before['captured_at'], 'commands': after['commands'],
+                    'baseline_fingerprint': request['baseline_fingerprint']}
+            b.write(manifest, {'trials': [{**trial, 'candidate': after['id'], 'plan': plan}]})
+            report = b.repair_trials(manifest)
+            self.assertEqual(report['registered_trials']['repair_effectiveness'], b.score(1, 1))
+
+            suggestions = folder / 'suggestions.jsonl'
+            proposal = {**plan, 'case_id': trial['case_id'], 'received_at': before['captured_at']}
+            for updated, match in (({}, 'matched'), ({'commands': {'R1': ['other']}}, 'different'),
+                                   ({'received_at': after['captured_at']}, 'out_of_order'),
+                                   ({'request_error': 'timeout'}, 'unavailable'), ({'case_id': 'other'}, 'missing')):
+                suggestions.write_text(json.dumps({**proposal, **updated}) + '\n', encoding='utf-8')
+                linked = b.repair_trials(manifest, suggestions)['model_suggestions']
+                self.assertEqual(linked['match_counts'], {match: 1})
+                self.assertEqual(linked['without_trial'], int(match == 'missing'))
+                self.assertEqual(linked['repair_effectiveness'], b.score(1, 1) if match == 'matched' else b.score(0, 0))
+
+            for change in ('goal', 'baseline', 'execution_time'):
+                edited = b.read(baseline_file)
+                if change == 'goal':
+                    edited['goals'][0]['count'] = 99
+                elif change == 'baseline':
+                    edited['phases'][0]['observations']['R1']['config'] += '\n! replaced baseline'
+                else:
+                    edited['phases'][-1]['execution_started_at'] = record['started_at']
+                b.write(folder / 'edited.json', edited)
+                b.write(manifest, {'trials': [{**trial, 'run': 'edited.json', 'candidate': after['id'], 'plan': plan}]})
+                failed, = b.repair_trials(manifest)['cases']
+                self.assertEqual(failed['status'], 'needs_evidence')
+                self.assertIn('顺序' if change == 'execution_time' else '目标或故障基线', failed['detail'])
+
+    def test_frr_actions_require_correlated_interface_and_peer_captures(self):
+        def router(router_id, area, address, flags='BROADCAST,UP'):
+            return {'config': f'frr version 10.2\ninterface transit\n ip ospf area {area}\nexit\n'
+                              f'router ospf\n ospf router-id {router_id}\nexit\nend',
+                    'interfaces': {'transit': f'2: transit: <{flags}> state DOWN'},
+                    'kernel_route_output': f'10.12.0.0/24 dev transit proto kernel scope link src {address}'}
+
+        goals = [{'id': 'n1', 'kind': 'ospf_neighbor', 'device': 'R1', 'target': '2.2.2.2', 'peer_address': '10.12.0.2'},
+                 {'id': 'n2', 'kind': 'ospf_neighbor', 'device': 'R2', 'target': '1.1.1.1', 'peer_address': '10.12.0.1'}]
+        observations = {'R1': router('1.1.1.1', '0', '10.12.0.1'),
+                        'R2': router('2.2.2.2', '1', '10.12.0.2')}
+        payload = {'observations': observations, 'goals': goals,
+                   'goal_checks': [{'id': goal['id'], 'status': 'failed'} for goal in goals]}
+        self.assertEqual(b.action_context(payload)['actions'], [])
+        requirement = {'id': 'area1', 'kind': 'ospf_interface_area', 'device': 'R1', 'target': 'transit', 'expected': '0'}
+        goals.append(requirement)
+        context = b.action_context(payload)
+        action, = context['actions']
+        self.assertEqual((action['device'], action['target_area']), ('R2', '0.0.0.0'))
+        self.assertEqual(b.action_commands(action), {'R2': ['configure terminal', 'interface transit',
+                                                           'no ip ospf area 0.0.0.1', 'ip ospf area 0.0.0.0', 'end']})
+        self.assertEqual(set(context), {'interface_facts', 'actions', 'goal_checks'})
+        conflicting = {**requirement, 'id': 'area2', 'device': 'R2', 'expected': '1'}
+        goals.append(conflicting)
+        self.assertEqual(b.action_context(payload)['actions'], [])
+        goals.pop()
+
+        observations['R1'] = router('1.1.1.1', '3', '10.12.0.1')
+        observations['R2'] = router('2.2.2.2', '2', '10.12.0.2')
+        requirement['expected'] = '0.0.0.2'
+        inverse, = b.action_context(payload)['actions']
+        self.assertEqual((inverse['device'], inverse['current_area'], inverse['target_area']), ('R1', '0.0.0.3', '0.0.0.2'))
+
+        observations['R1'] = router('1.1.1.1', '0', '10.12.0.1')
+        requirement['expected'] = '0'
+        observations['R2'] = router('2.2.2.2', '1', '10.12.0.9')
+        self.assertEqual(b.action_context(payload)['actions'], [])
+        observations['R2'] = router('2.2.2.2', '1', '10.12.0.2', flags='BROADCAST')
+        self.assertEqual(b.action_context(payload)['actions'], [])
+        goals.append({'id': 'up', 'kind': 'interface_admin_up', 'device': 'R2', 'target': 'transit'})
+        payload['goal_checks'].append({'id': 'up', 'status': 'failed'})
+        link, = b.action_context(payload)['actions']
+        self.assertEqual(b.action_commands(link), {'R2': ['ip link set dev transit up']})
+
+    def test_frr_action_choice_only_compiles_an_offered_action(self):
+        with TemporaryDirectory(dir=ROOT / 'runtime') as directory:
+            folder = Path(directory)
+            baseline = {'case_id': 'repair-1', 'baseline_fingerprint': 'frozen', 'input': {}}
+            supported = {'action_id': 'action-1', 'device': 'R2', 'interface': 'transit', 'kind': 'enable_interface'}
+            context = {'actions': [supported], 'interface_facts': {}, 'goal_checks': []}
+            for index, (choice, expected) in enumerate((('action-1', None), ('missing-action', 'invalid_repair_suggestion'))):
+                response = {'case_id': 'repair-1', 'diagnosis': '接口被管理关闭', 'action_id': choice,
+                            'commands': {'R1': ['model-supplied-command']}, 'missing_evidence': []}
+                completion = Mock(return_value={'content': json.dumps(response)})
+                output = folder / f'actions-{index}.jsonl'
+                with (patch.object(b, 'prepare_repair_inputs', return_value=[dict(baseline)]),
+                      patch.object(b, 'action_context', return_value=context),
+                      patch.object(b.model, 'configured', return_value=True)):
+                    b.run_repair_model(folder / 'trials.json', output, limit=1, max_tokens=256, execute=True,
+                                       frr_actions=True, completion=completion)
+                result = b.read(output)
+                self.assertEqual(result.get('request_error'), expected)
+                self.assertEqual(result['prompt_mode'], 'frr_actions')
+                self.assertEqual(result.get('commands'), None if expected else {'R2': ['ip link set dev transit up']})
+
+    def test_frr_actions_return_local_evidence_request_without_model_call(self):
+        with TemporaryDirectory(dir=ROOT / 'runtime') as directory:
+            folder = Path(directory)
+            baseline = {'case_id': 'area', 'baseline_fingerprint': 'frozen', 'input': {}}
+            output = folder / 'no-action.jsonl'
+            completion = Mock()
+            context = {'actions': [], 'evidence_request': '补充实验指定的区域。'}
+            with (patch.object(b, 'prepare_repair_inputs', return_value=[baseline]),
+                  patch.object(b, 'action_context', return_value=context),
+                  patch.object(b.model, 'configured', return_value=False)):
+                b.run_repair_model(folder / 'trials.json', output, limit=1, max_tokens=256, execute=True,
+                                   frr_actions=True, completion=completion)
+            result = b.read(output)
+            completion.assert_not_called()
+            self.assertEqual(result['case_id'], 'area')
+            self.assertEqual(result['decision_source'], 'baseline_checks')
+            self.assertEqual(result['action_id'], 'needs_information')
+            self.assertEqual(result['commands'], {})
+
+    def test_repair_trials_reports_model_output_when_no_candidate_is_executed(self):
+        with TemporaryDirectory(dir=ROOT / 'runtime') as directory:
+            folder = Path(directory)
+            trials = folder / 'trials.json'
+            suggestions = folder / 'model.jsonl'
+            b.write(trials, {'trials': []})
+            rows = [{'case_id': 'one', 'commands': {'R2': ['interface transit']}},
+                    {'case_id': 'two', 'request_error': 'invalid_repair_suggestion'},
+                    {'case_id': 'three', 'commands': {}, 'missing_evidence': ['接口状态']}]
+            suggestions.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+            with self.assertRaises(ValueError):
+                b.repair_trials(trials)
+            report = b.repair_trials(trials, suggestions)
+            model = report['model_suggestions']
+            self.assertEqual(report['cases'], [])
+            self.assertEqual(model['without_trial'], 3)
+            self.assertEqual(model['suggestion_counts'],
+                             {'with_commands': 1, 'invalid_repair_suggestion': 1, 'needs_information': 1})
+            self.assertEqual(model['repair_effectiveness'], b.score(0, 0))
+
+    def test_register_repair_binds_a_reviewed_suggestion_before_retest(self):
+        with TemporaryDirectory(dir=ROOT / 'runtime') as directory:
+            folder = Path(directory)
+            source = folder / 'run.json'
+            cases = folder / 'cases.json'
+            output = folder / 'plans' / 'plan.json'
+            suggestions = folder / 'suggestions.jsonl'
+            run = b.read(b.DATA / 'examples/frr_repair_run.json')
+            baseline, retest = run['phases'][0], run['phases'][-1]
+            b.write(source, {**run, 'phases': [baseline]})
+            b.write(cases, {'trials': [{'case_id': 'live-01', 'run': source.name}]})
+            request, = b.prepare_repair_inputs(cases)
+            proposal = {'case_id': 'live-01', 'baseline_fingerprint': request['baseline_fingerprint'],
+                        'received_at': baseline['captured_at'], 'commands': retest['commands']}
+            for changes, error in (({'baseline_fingerprint': 'other'}, '基线或实验目标'),
+                                   ({'received_at': '2000-01-01T00:00:00+00:00'}, '接收时间'),
+                                   ({'commands': {'R4': ['configure terminal']}}, '可登记命令'),
+                                   ({'request_error': 'timeout'}, '可登记命令')):
+                suggestions.write_text(json.dumps({**proposal, **changes}) + '\n', encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, error):
+                    b.register_repair(cases, suggestions, output, 'live-01')
+            suggestions.write_text(json.dumps(proposal) + '\n', encoding='utf-8')
+            registered = b.register_repair(cases, suggestions, output, 'live-01')
+            trial, = registered['trials']
+            self.assertEqual((output.parent / trial['run']).resolve(), source)
+            self.assertEqual(trial['plan']['commands'], proposal['commands'])
+            self.assertEqual(trial['candidate'], 'model-retest')
+            self.assertEqual(trial['plan']['baseline_fingerprint'], proposal['baseline_fingerprint'])
+            self.assertFalse(output.exists())
+            b.write(source, run)
+            with self.assertRaisesRegex(ValueError, '尚未复测'):
+                b.register_repair(cases, suggestions, output, 'live-01')
+
+    def test_repair_sequence_binds_each_plan_to_the_previous_capture(self):
+        with TemporaryDirectory(dir=ROOT / 'runtime') as directory:
+            folder = Path(directory)
+            run_path, manifest, suggestions = (folder / name for name in ('run.json', 'trials.json', 'model.jsonl'))
+            run = b.read(b.DATA / 'examples/frr_lab02_partial.json')
+            baseline, link, restored = run['phases']
+            phases = [(baseline, link), (link, restored)]
+            trials, responses = [], []
+            for index, (before, after) in enumerate(phases, 1):
+                captured = b.datetime.fromisoformat(before['captured_at'])
+                after['execution_started_at'] = (captured + timedelta(seconds=2)).isoformat()
+                trial = {'case_id': f'case-{index}', 'run': run_path.name, 'baseline_phase': before['id'],
+                         'candidate': after['id'], 'plan': {'registered_at': (captured + timedelta(seconds=1)).isoformat(),
+                         'baseline_fingerprint': b._repair_baseline_fingerprint(run['goals'], before),
+                         'commands': after['commands']}}
+                trials.append(trial)
+                responses.append({**trial['plan'], 'case_id': trial['case_id'], 'received_at': before['captured_at']})
+            suggestions.write_text(''.join(json.dumps(row) + '\n' for row in responses), encoding='utf-8')
+            b.write(run_path, {**run, 'phases': [baseline, link]})
+            b.write(manifest, {'trials': [trials[1]]})
+            request, = b.prepare_repair_inputs(manifest)
+            self.assertEqual(request['baseline_fingerprint'], trials[1]['plan']['baseline_fingerprint'])
+            self.assertEqual(request['input']['observations'], link['observations'])
+            registered = b.register_repair(manifest, suggestions, folder / 'plan.json', 'case-2')['trials'][0]
+            self.assertEqual((registered['baseline_phase'], registered['candidate']), ('partial', 'restore'))
+            b.write(run_path, run)
+            b.write(manifest, {'trials': trials})
+            report = b.repair_trials(manifest, suggestions, sequence=True)
+            self.assertEqual(report['sequence']['goal_progress'], [0, 2, 8])
+            self.assertEqual(report['sequence']['suggestion_match'], 'matched')
+            self.assertEqual(report['sequence']['repair_effectiveness'], b.score(1, 1))
+            self.assertEqual(report['repair_effectiveness'], b.score(1, 2))
+            with self.assertRaisesRegex(ValueError, '同一实验运行记录重复'):
+                b.repair_trials(manifest)
+            trials[1]['plan']['baseline_fingerprint'] = trials[0]['plan']['baseline_fingerprint']
+            b.write(manifest, {'trials': trials})
+            rejected = b.repair_trials(manifest, suggestions, sequence=True)
+            self.assertEqual(rejected['sequence']['status'], 'needs_evidence')
+            self.assertEqual(rejected['sequence']['repair_effectiveness'], b.score(0, 0))
+            trials[1]['baseline_phase'] = 'baseline'
+            b.write(manifest, {'trials': trials})
+            with self.assertRaisesRegex(ValueError, '上一步的复测作为基线'):
+                b.repair_trials(manifest, suggestions, sequence=True)
+
+    def test_repair_model_sends_only_fault_material_and_retains_invalid_or_missing_suggestions(self):
+        with TemporaryDirectory(dir=ROOT / 'runtime') as directory:
+            folder = Path(directory)
+            manifest = folder / 'cases.json'
+            record_path = folder / 'run.json'
+            record = b.read(b.DATA / 'examples/frr_repair_run.json')
+            b.write(record_path, record)
+            b.write(manifest, {'trials': [{'case_id': 'repair-1', 'run': record_path.name}]})
+            base = {'case_id': 'repair-1', 'diagnosis': '依据故障观测判断', 'missing_evidence': []}
+            for i, (commands, missing, expected) in enumerate((
+                    ({'R3': ['configure terminal']}, [], None),
+                    ({}, ['接口状态'], None),
+                    ({'other': ['configure terminal']}, [], 'invalid_repair_suggestion'),
+                    ({'R3': ['one\ntwo']}, [], 'invalid_repair_suggestion'))):
+                completion = Mock(return_value={'content': json.dumps({**base, 'commands': commands,
+                                                                        'missing_evidence': missing})})
+                output = folder / f'model-{i}.jsonl'
+                with patch.object(b.model, 'configured', return_value=True):
+                    b.run_repair_model(manifest, output, limit=1, max_tokens=640, execute=True, completion=completion)
+                sent = json.loads(completion.call_args.args[0][1]['content'])
+                self.assertEqual(set(sent), {'case_id', 'input'})
+                self.assertEqual(set(sent['input']), {'goals', 'observations'})
+                row = b.read(output)
+                self.assertEqual(row.get('request_error'), expected)
+                self.assertEqual(row['baseline_fingerprint'], b.prepare_repair_inputs(manifest)[0]['baseline_fingerprint'])
+                self.assertIn('received_at', row)
+                self.assertEqual(row.get('commands'), commands if expected is None else None)
+
+            record['phases'][0]['observations']['R1']['config'] += '\n! api_key example-sensitive'
+            b.write(record_path, record)
+            with patch.object(b.model, 'configured', return_value=True):
+                with self.assertRaisesRegex(ValueError, '疑似凭据'):
+                    b.run_repair_model(manifest, folder / 'sensitive.jsonl', limit=1, max_tokens=640, execute=True,
+                                       completion=completion)
 
     def test_strict_judgment_detects_wrong_side_missing_answer_and_extra_finding(self):
         expected = {'status': 'fault_found', 'findings': [{'code': 'AREA_POLICY_VIOLATION', 'link_id': 'L1', 'devices': ['R2']}], 'unknowns': []}
@@ -207,6 +586,32 @@ class BEvaluationTests(unittest.TestCase):
         self.assertFalse(b.assess(expected, None)['strict_match'])
         extra = {**expected, 'findings': expected['findings'] + [{**expected['findings'][0], 'link_id': 'L2'}]}
         self.assertFalse(b.assess(expected, extra)['strict_match'])
+
+    def test_device_endpoint_counts_separate_link_scope_and_grouping(self):
+        left = {'code': 'AREA_POLICY_VIOLATION', 'link_id': 'L1', 'devices': ['R1']}
+        right = {**left, 'devices': ['R2']}
+        subnet = {'code': 'SUBNET_MISMATCH', 'link_id': 'L2', 'devices': ['R2', 'R3']}
+        partial = {**subnet, 'devices': ['R3']}
+        missing = {'code': 'MISSING_IP', 'link_id': 'L3', 'devices': ['R3']}
+
+        def result(findings, unknowns=(), *, status='fault_found'):
+            return {'status': status, 'findings': list(findings), 'unknowns': list(unknowns)}
+
+        rows = [
+            b.assess(result([left, right]), result([{**left, 'devices': ['R1', 'R2']}], status='awaiting_verification')),
+            b.assess(result([subnet]), result([partial, {**partial, 'link_id': 'L4'}])),
+            b.assess(result([subnet], [missing]), None),
+            b.assess(result([], [missing]), result([], [{**missing, 'link_id': 'L4'}])),
+        ]
+        counts = b.count_device_endpoints(rows)
+        self.assertTrue(all(not row['strict_match'] for row in rows))
+        self.assertEqual(counts, {
+            'findings': {'matched': 3, 'missing': 3, 'extra': 1, 'grouping_only': 1},
+            'unknowns': {'matched': 0, 'missing': 2, 'extra': 1, 'grouping_only': 0},
+        })
+        rendered = b.device_endpoint_rows([{'records': rows}, {'device_endpoint_counts': counts}, {}, None])
+        self.assertIn('| 故障 · 设备相同但分组不同 | 1 | 1 | 未记录 | 待运行 |', rendered)
+        self.assertEqual(b.device_endpoint_rows([{}, None]), [])
 
     def test_mismatch_details_distinguish_status_and_issue_locations(self):
         expected = {'status': 'needs_information', 'findings': [
