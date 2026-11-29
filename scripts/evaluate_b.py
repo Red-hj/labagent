@@ -748,18 +748,30 @@ def _check_registered_plan(plan, run, before, after, times):
         raise ValueError('实际执行的设备或命令与事先登记的方案不同。')
 
 
-def _score_repair_trial(run, candidate, plan=None):
+def _repair_phase(run, phase_id):
     phases = run.get('phases', [])
-    selected = [phase for phase in phases if phase.get('id') == candidate]
-    if len(selected) != 1 or candidate == 'baseline':
-        raise ValueError('找不到唯一的已选修复方案。')
-    before, after = phases[0], selected[0]
+    if not phases or phases[0].get('id') != 'baseline':
+        raise ValueError('运行记录须从故障基线开始。')
+    selected = [phase for phase in phases if phase.get('id') == phase_id]
+    if len(selected) != 1:
+        raise ValueError(f'找不到唯一的实验阶段 {phase_id}。')
+    return selected[0]
+
+
+def _score_repair_trial(run, candidate, plan=None, *, baseline_phase='baseline'):
+    before, after = _repair_phase(run, baseline_phase), _repair_phase(run, candidate)
+    first, last = run['phases'].index(before), run['phases'].index(after)
+    if first >= last:
+        raise ValueError('复测阶段须排在其诊断基线之后。')
+    if baseline_phase != 'baseline' and (last != first + 1 or not (plan and plan.get('baseline_fingerprint'))):
+        raise ValueError('中间阶段须绑定登记的故障基线，并使用紧接的复测。')
     times = [datetime.fromisoformat(phase['captured_at']) for phase in (before, after)]
     if any(stamp.tzinfo is None for stamp in times) or times[0] >= times[1]:
         raise ValueError('需要按时间先后采集带时区的故障基线和复测结果。')
     if plan is not None:
         _check_registered_plan(plan, run, before, after, times)
-    baseline, result = compare_run({**run, 'phases': [before, after]}, require_captures=True)['phases']
+    phases = [{**before, 'id': 'baseline'}, after]
+    baseline, result = compare_run({**run, 'phases': phases}, require_captures=True)['phases']
     evidence = {'run_id': run['run_id'], 'baseline': baseline['passed_count'],
                 'retest': result['passed_count'], 'goals': result['total'],
                 'unmet_goals': [check['id'] for check in result['checks'] if not check['passed']]}
@@ -794,6 +806,8 @@ def _repair_manifest(manifest_path, fields, *, allow_empty=False):
         if not isinstance(trial, dict) or not all(
                 isinstance(trial.get(key), str) and trial[key].strip() for key in fields):
             raise ValueError('每项须包含 ' + '、'.join(fields) + '。')
+        if 'baseline_phase' in trial and (not isinstance(trial['baseline_phase'], str) or not trial['baseline_phase'].strip()):
+            raise ValueError('baseline_phase 须为非空阶段编号。')
         case_id = trial['case_id']
         if case_id in case_ids:
             raise ValueError(f'案例编号重复：{case_id}')
@@ -801,11 +815,11 @@ def _repair_manifest(manifest_path, fields, *, allow_empty=False):
     return trials
 
 
-def _repair_input(case_id, run, *, checked_goals=False):
+def _repair_input(case_id, run, *, checked_goals=False, baseline_phase='baseline'):
     if run.get('kind') != RUN_KIND or run.get('schema_version') != 1:
         raise ValueError('请选择 LabAgent 实验运行记录 JSON。')
-    goals, baseline = run['goals'], run['phases'][0]
-    if not 1 <= len(goals) <= 8 or baseline.get('id') != 'baseline':
+    goals, baseline = run['goals'], _repair_phase(run, baseline_phase)
+    if not 1 <= len(goals) <= 8:
         raise ValueError('需要有明确目标的故障基线。')
     if datetime.fromisoformat(baseline['captured_at']).tzinfo is None:
         raise ValueError('故障采集时间须包含时区。')
@@ -827,7 +841,8 @@ def _repair_input(case_id, run, *, checked_goals=False):
 def prepare_repair_inputs(manifest_path, *, checked_goals=False):
     requests, fingerprints = [], set()
     for trial in _repair_manifest(manifest_path, ('case_id', 'run')):
-        request = _repair_input(trial['case_id'], read(manifest_path.parent / trial['run']), checked_goals=checked_goals)
+        request = _repair_input(trial['case_id'], read(manifest_path.parent / trial['run']),
+                                checked_goals=checked_goals, baseline_phase=trial.get('baseline_phase', 'baseline'))
         fingerprint = request['baseline_fingerprint']
         if fingerprint in fingerprints:
             raise ValueError(f'故障基线和目标重复：{trial["case_id"]}')
@@ -943,15 +958,23 @@ def register_repair(manifest_path, suggestions_path, output, case_id):
         raise ValueError(f'故障清单中没有案例 {case_id}。')
     run_path = (manifest_path.parent / trial['run']).resolve()
     run = read(run_path)
-    if len(run['phases']) != 1:
-        raise ValueError('只能为尚未复测的故障基线登记模型建议。')
-    request = _repair_input(case_id, run)
+    baseline_phase = trial.get('baseline_phase', 'baseline')
+    baseline = _repair_phase(run, baseline_phase)
+    if baseline is not run['phases'][-1]:
+        raise ValueError('只能为尚未复测的最新阶段登记模型建议。')
+    if len(run['phases']) >= 7:
+        raise ValueError('运行记录最多包含七个阶段。')
+    candidate = trial.get('candidate', 'model-retest')
+    if (not isinstance(candidate, str) or not candidate.strip()
+            or any(phase.get('id') == candidate for phase in run['phases'])):
+        raise ValueError('复测须使用新的实验阶段编号。')
+    request = _repair_input(case_id, run, baseline_phase=baseline_phase)
     suggestion = _repair_suggestions(suggestions_path).get(case_id)
     commands = suggestion.get('commands') if suggestion else None
     if (suggestion is None or suggestion.get('request_error')
             or not _repair_commands_for_observations(commands, request['input']['observations'])):
         raise ValueError(f'{case_id} 缺少对已观测设备的可登记命令。')
-    baseline_time = run['phases'][0]['captured_at']
+    baseline_time = baseline['captured_at']
     started = datetime.fromisoformat(run['started_at'])
     if started.tzinfo is None or started > datetime.fromisoformat(baseline_time):
         raise ValueError('实验开始时间须带时区并早于故障采集或与其相同。')
@@ -963,37 +986,67 @@ def register_repair(manifest_path, suggestions_path, output, case_id):
     if match != 'matched':
         raise ValueError('模型建议的接收时间须介于故障采集与方案登记之间。')
     run_reference = os.path.relpath(run_path, output.parent) if run_path.drive == output.drive else str(run_path)
-    return {'trials': [{'case_id': case_id, 'run': run_reference, 'candidate': 'model-retest', 'plan': plan}]}
+    entry = {'case_id': case_id, 'run': run_reference, 'candidate': candidate, 'plan': plan}
+    if 'baseline_phase' in trial:
+        entry['baseline_phase'] = baseline_phase
+    return {'trials': [entry]}
 
 
-def repair_trials(manifest_path, suggestions_path=None):
+def _repair_sequence_run(manifest_path, trials):
+    if not 2 <= len(trials) <= 6:
+        raise ValueError('连续修复需要两至六步。')
+    paths = {(manifest_path.parent / trial['run']).resolve() for trial in trials}
+    if len(paths) != 1:
+        raise ValueError('连续修复的各步须引用同一份运行记录。')
+    path, = paths
+    run = read(path)
+    if not isinstance(run, dict) or not isinstance(run.get('phases'), list) or not isinstance(run.get('goals'), list):
+        raise ValueError('运行记录缺少实验阶段或目标。')
+    stage_ids = ['baseline']
+    for trial in trials:
+        if trial.get('baseline_phase', 'baseline') != stage_ids[-1] or trial['candidate'] in stage_ids:
+            raise ValueError('连续修复每步须使用上一步的复测作为基线，并使用新的复测编号。')
+        plan = trial.get('plan')
+        if not isinstance(plan, dict) or not plan.get('baseline_fingerprint'):
+            raise ValueError('连续修复的每步都须绑定登记时的基线。')
+        stage_ids.append(trial['candidate'])
+    if [phase.get('id') for phase in run['phases']] != stage_ids:
+        raise ValueError('连续修复清单须按顺序覆盖运行记录的所有阶段。')
+    return run
+
+
+def repair_trials(manifest_path, suggestions_path=None, *, sequence=False):
     suggestions = _repair_suggestions(suggestions_path) if suggestions_path is not None else None
     run_ids, rows = set(), []
     fields = ('case_id', 'run', 'candidate')
-    for trial in _repair_manifest(manifest_path, fields, allow_empty=suggestions is not None):
+    trials = _repair_manifest(manifest_path, fields, allow_empty=suggestions is not None and not sequence)
+    shared_run = _repair_sequence_run(manifest_path, trials) if sequence else None
+    for trial in trials:
         if 'plan' in trial and not isinstance(trial['plan'], dict):
             raise ValueError('事先登记的 plan 须为对象。')
         path = manifest_path.parent / trial['run']
         if suggestions is not None:
             trial = {**trial, 'suggestion_match': 'missing' if trial['case_id'] not in suggestions else 'needs_evidence'}
         try:
-            run = read(path)
+            run = shared_run if sequence else read(path)
             run_id = run.get('run_id') if isinstance(run, dict) else None
             if not isinstance(run_id, str) or not run_id.strip():
                 raise ValueError('缺少实验运行编号。')
         except (OSError, ValueError) as error:
             rows.append({**trial, 'status': 'needs_evidence', 'detail': str(error)})
             continue
-        if run_id in run_ids:
+        if not sequence and run_id in run_ids:
             raise ValueError(f'同一实验运行记录重复：{run_id}')
         run_ids.add(run_id)
         try:
-            row = {**trial, **_score_repair_trial(run, trial['candidate'], trial.get('plan'))}
+            baseline_phase = trial.get('baseline_phase', 'baseline')
+            row = {**trial, **_score_repair_trial(run, trial['candidate'], trial.get('plan'),
+                                                baseline_phase=baseline_phase)}
             if suggestions is not None:
                 row['suggestion_match'] = _suggestion_match(suggestions.get(trial['case_id']), trial.get('plan'),
-                                                           run['phases'][0]['captured_at'])
+                                                           _repair_phase(run, baseline_phase)['captured_at'])
             rows.append(row)
-        except (KeyError, TypeError, AttributeError, ValueError) as error:
+        except (KeyError, TypeError, AttributeError, IndexError, ValueError) as error:
             rows.append({**trial, 'run_id': run_id, 'status': 'needs_evidence', 'detail': str(error)})
     report = {'cases': rows, **_repair_trial_counts(rows)}
     registered = [row for row in rows if 'plan' in row]
@@ -1008,6 +1061,16 @@ def repair_trials(manifest_path, suggestions_path=None):
                 for row in suggestions.values())),
             **_repair_trial_counts(row for row in rows if row['suggestion_match'] == 'matched'),
         }
+    if sequence:
+        measured = all(row['status'] in {'effective', 'ineffective'} for row in rows)
+        outcome = rows[-1]['status'] if measured else 'needs_evidence'
+        summary = {'run_id': shared_run.get('run_id'), 'status': outcome,
+                   'goal_progress': [rows[0].get('baseline'), *(row.get('retest') for row in rows)],
+                   'goals': len(shared_run['goals']), **_repair_trial_counts([{'status': outcome}])}
+        if suggestions is not None:
+            summary['suggestion_match'] = 'matched' if measured and all(
+                row['suggestion_match'] == 'matched' for row in rows) else 'incomplete'
+        report['sequence'] = summary
     return report
 
 
@@ -1097,6 +1160,7 @@ def main():
     parser.add_argument('--trials', type=Path, help='repair tasks: local experiment manifest')
     parser.add_argument('--suggestions', type=Path, help='saved model repair suggestions JSONL')
     parser.add_argument('--case-id', help='register-repair: reviewed case to register')
+    parser.add_argument('--sequence', action='store_true', help='repair-trials: score consecutive steps in one run')
     repair_prompt = parser.add_mutually_exclusive_group()
     repair_prompt.add_argument('--checked-goals', action='store_true',
                                help='run-repair-model: include goal status checked from baseline observations')
@@ -1132,6 +1196,8 @@ def main():
         run_model(args.output, args.mode, limit=args.limit, max_tokens=args.max_tokens,
                   execute=args.execute, benchmark_dir=args.benchmark_dir, link_evidence=args.link_evidence)
         return 0
+    if args.sequence and args.task != 'repair-trials':
+        parser.error('--sequence 仅用于 repair-trials')
     if args.suggestions is not None and args.task not in {'repair-trials', 'register-repair'}:
         parser.error('--suggestions 仅用于 repair-trials / register-repair')
     if args.task == 'register-repair' and (not args.case_id or args.suggestions is None or args.execute):
@@ -1179,11 +1245,12 @@ def main():
             elif args.task == 'register-repair':
                 manifest = register_repair(args.trials, args.suggestions, output, args.case_id)
                 contents = json.dumps(manifest, ensure_ascii=False, indent=2)
-                message = f'已登记 {args.case_id}，复测阶段编号为 model-retest'
+                message = f'已登记 {args.case_id}，复测阶段编号为 {manifest["trials"][0]["candidate"]}'
             else:
-                report = repair_trials(args.trials, args.suggestions)
+                report = repair_trials(args.trials, args.suggestions, sequence=args.sequence)
                 contents = json.dumps(report, ensure_ascii=False, indent=2)
-                message = f'实际修复：{metric_text(report["repair_effectiveness"])}'
+                outcome = report['sequence'] if args.sequence else report
+                message = f'实际修复：{metric_text(outcome["repair_effectiveness"])}'
             output.parent.mkdir(parents=True, exist_ok=True)
             with output.open('x', encoding='utf-8') as file:
                 file.write(contents + '\n')

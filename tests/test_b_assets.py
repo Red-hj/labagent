@@ -1,4 +1,5 @@
 import importlib.util
+from datetime import timedelta
 import json
 import os
 from pathlib import Path
@@ -497,6 +498,50 @@ class BEvaluationTests(unittest.TestCase):
             b.write(source, run)
             with self.assertRaisesRegex(ValueError, '尚未复测'):
                 b.register_repair(cases, suggestions, output, 'live-01')
+
+    def test_repair_sequence_binds_each_plan_to_the_previous_capture(self):
+        with TemporaryDirectory(dir=ROOT / 'runtime') as directory:
+            folder = Path(directory)
+            run_path, manifest, suggestions = (folder / name for name in ('run.json', 'trials.json', 'model.jsonl'))
+            run = b.read(b.DATA / 'examples/frr_lab02_partial.json')
+            baseline, link, restored = run['phases']
+            phases = [(baseline, link), (link, restored)]
+            trials, responses = [], []
+            for index, (before, after) in enumerate(phases, 1):
+                captured = b.datetime.fromisoformat(before['captured_at'])
+                after['execution_started_at'] = (captured + timedelta(seconds=2)).isoformat()
+                trial = {'case_id': f'case-{index}', 'run': run_path.name, 'baseline_phase': before['id'],
+                         'candidate': after['id'], 'plan': {'registered_at': (captured + timedelta(seconds=1)).isoformat(),
+                         'baseline_fingerprint': b._repair_baseline_fingerprint(run['goals'], before),
+                         'commands': after['commands']}}
+                trials.append(trial)
+                responses.append({**trial['plan'], 'case_id': trial['case_id'], 'received_at': before['captured_at']})
+            suggestions.write_text(''.join(json.dumps(row) + '\n' for row in responses), encoding='utf-8')
+            b.write(run_path, {**run, 'phases': [baseline, link]})
+            b.write(manifest, {'trials': [trials[1]]})
+            request, = b.prepare_repair_inputs(manifest)
+            self.assertEqual(request['baseline_fingerprint'], trials[1]['plan']['baseline_fingerprint'])
+            self.assertEqual(request['input']['observations'], link['observations'])
+            registered = b.register_repair(manifest, suggestions, folder / 'plan.json', 'case-2')['trials'][0]
+            self.assertEqual((registered['baseline_phase'], registered['candidate']), ('partial', 'restore'))
+            b.write(run_path, run)
+            b.write(manifest, {'trials': trials})
+            report = b.repair_trials(manifest, suggestions, sequence=True)
+            self.assertEqual(report['sequence']['goal_progress'], [0, 2, 8])
+            self.assertEqual(report['sequence']['suggestion_match'], 'matched')
+            self.assertEqual(report['sequence']['repair_effectiveness'], b.score(1, 1))
+            self.assertEqual(report['repair_effectiveness'], b.score(1, 2))
+            with self.assertRaisesRegex(ValueError, '同一实验运行记录重复'):
+                b.repair_trials(manifest)
+            trials[1]['plan']['baseline_fingerprint'] = trials[0]['plan']['baseline_fingerprint']
+            b.write(manifest, {'trials': trials})
+            rejected = b.repair_trials(manifest, suggestions, sequence=True)
+            self.assertEqual(rejected['sequence']['status'], 'needs_evidence')
+            self.assertEqual(rejected['sequence']['repair_effectiveness'], b.score(0, 0))
+            trials[1]['baseline_phase'] = 'baseline'
+            b.write(manifest, {'trials': trials})
+            with self.assertRaisesRegex(ValueError, '上一步的复测作为基线'):
+                b.repair_trials(manifest, suggestions, sequence=True)
 
     def test_repair_model_sends_only_fault_material_and_retains_invalid_or_missing_suggestions(self):
         with TemporaryDirectory(dir=ROOT / 'runtime') as directory:
