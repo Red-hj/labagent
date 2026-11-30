@@ -3,13 +3,14 @@
 Criteria describe successful experiments, rather than enumerating fault types.
 Device prompts delimit mixed files; source lines are preserved in every check.
 """
+from collections import Counter
 import ipaddress
 from pathlib import Path
 import re
 
-from .connectivity import parse_ping_records
+from .connectivity import IP, parse_ping_records
 from .runtime_parser import (FRR_NEIGHBOR_COMMAND, FRR_NEIGHBOR_HEADER, FRR_ROUTE_LEGEND, LINUX_ROUTE_COMMAND, LINUX_ROUTE_ROW,
-                             OSPF_NEIGHBOR_STATES,
+                             FRR_NEIGHBOR_COMMANDS, FRR_NEIGHBOR_JSON_COMMAND, OSPF_NEIGHBOR_STATES,
                              parse_frr_neighbors, parse_frr_routes, parse_linux_routes, parse_neighbors,
                              parse_routes, select_route_records)
 from .operation_history import TIME, prompt_info
@@ -24,6 +25,9 @@ DEVICE_SECTION = re.compile(r"^\s*" + SECTION_NUMBER + r"([A-Za-z][A-Za-z0-9_.-]
 DOCUMENT_SECTION = re.compile(r"^\s*(?:[一二三四五六七八九十百]+[、．.]|\d+[、．.]\s+)\s*\S.{0,65}$")
 OBSERVATION_DEVICE = re.compile(r"设备[：:]\s*([\w][\w.-]{0,119})\s*")
 OBSERVATION_COMMAND = re.compile(r"命令[：:]\s*(\S.{0,499}?)\s*")
+PING_ORIGIN = re.compile(
+    r"\s*([A-Za-z][\w.-]*)(?:\s*[（(]\s*" + IP.pattern + r"\s*[）)])?(?:\s*执行\s*|\s+)ping\b", re.I
+)
 PARTIAL_CONFIG = re.compile(r"节选|摘录|片段|配置未提供|配置待补充|尚未提供|\b(?:excerpt|truncated|partial)\b|^\s*(?:\.{3}|…+)(?:\s|$)", re.I | re.M)
 AREA_REQUIREMENT = re.compile(
     r"(?P<devices>[A-Z][\w.-]*(?:\s*[、,，]\s*[A-Z][\w.-]*)*)\s*的\s*"
@@ -35,7 +39,7 @@ VRP_TABLE_COUNTS = re.compile(r"\s*Destinations\s*:\s*(\d{1,10})\s+Routes\s*:\s*
 OUTPUT_EXCERPT = re.compile(r"节选|摘录|片段|截断|未显示|\b(?:excerpt|truncated|partial)\b|^\s*(?:\.{3,}|…+)|-{2,}\s*More\s*-{2,}", re.I | re.M)
 
 
-OSPF_NEIGHBOR_COMMAND = re.compile(rf"(?:{FRR_NEIGHBOR_COMMAND}|display ospf(?:\s+\d+)? peer)", re.I)
+OSPF_NEIGHBOR_COMMAND = re.compile(rf"(?:{FRR_NEIGHBOR_COMMAND}(?: json)?|display ospf(?:\s+\d+)? peer)", re.I)
 OSPF_NEIGHBOR_WORDS = r"邻居|邻接|\b(?:neighbou?r|peer|adjacency)\b"
 OSPF_NEIGHBOR_CLAUSE_BOUNDARY = re.compile(
     rf"[;；。!?！？]|\.(?=\s|$)|[,，](?=[^,，;；。!?！？]*(?:{OSPF_NEIGHBOR_WORDS}))", re.I)
@@ -99,10 +103,12 @@ def evidence_blocks(sources, *, include_history=False):
         if source["kind"] == "user_message" and source_id != "message:current" and not include_history:
             continue
         lines = [TIME.sub("", line) for line in source["lines"]]
-        # A filename is only a fallback. Explicit device prompts take precedence.
-        device = re.split(r"[-_\s]", Path(source["device"]).stem)[0]
-        if source["kind"] == "screenshot_ocr" and not re.fullmatch(r"(?:R|SW|PC|AR|LSW|FW|SRV)\d+", device, re.I):
-            device = source["device"]
+        # Only infer a device from filenames; structured output already names its device.
+        device = source["device"]
+        if source["kind"] != "submitted_command_output":
+            device = re.split(r"[-_\s]", Path(device).stem)[0]
+            if source["kind"] == "screenshot_ocr" and not re.fullmatch(r"(?:R|SW|PC|AR|LSW|FW|SRV)\d+", device, re.I):
+                device = source["device"]
         sysname = next((match for line in lines if (match := re.fullmatch(r"\s*sysname\s+(\S+)\s*", line, re.I))), None)
         if sysname:
             device = sysname[1]
@@ -146,40 +152,87 @@ def _block(source, device, command, start, end, section=""):
             "raw_lines": source["lines"][start:end]}
 
 
+def current_runtime_sources(sources, previous_materials):
+    if previous_materials is None or not any(
+            is_config_block(block)
+            and previous_materials.get(sources[block["source_id"]]["device"]) != sources[block["source_id"]]["text"]
+            for block in evidence_blocks(sources)):
+        return sources
+    return {key: source for key, source in sources.items()
+            if source.get("collected") or source["kind"] in {"user_message", "submitted_command_output"}
+            or previous_materials.get(source["device"]) != source["text"]}
+
+
+def mark_stale_neighbor_materials(sources, previous_materials, stale_materials):
+    """Mark carried neighbor snapshots and report whether the configuration changed."""
+    if previous_materials is None:
+        return False
+    fresh = current_runtime_sources(sources, previous_materials)
+    changed = fresh is not sources
+    if not changed and not stale_materials:
+        return False
+    for block in evidence_blocks(sources):
+        source_id = block["source_id"]
+        source = sources[source_id]
+        name = source["device"]
+        if (source["kind"] not in {"submitted_material", "screenshot_ocr"} or source.get("collected")
+                or previous_materials.get(name) != source["text"]):
+            continue
+        if name in stale_materials:
+            source["stale_neighbor"] = True
+        elif source_id not in fresh:
+            command = " ".join(block["command"].lower().split())
+            text = "\n".join(block["lines"])
+            if (OSPF_NEIGHBOR_COMMAND.fullmatch(command) or parse_frr_neighbors(text, command=command) is not None
+                    or parse_neighbors(text)):
+                source["stale_neighbor"] = True
+    return changed
+
+
 def citation(block, number):
     return {"source_id": block["source_id"], "device": block["material"],
             "line": block["start"] + number, "quote": block["raw_lines"][number - 1]}
 
 
 def ping_device(block, row):
-    named = re.match(r"\s*([A-Za-z][\w.-]*)\s*(?:执行)?\s+ping\b|\s*([A-Za-z][\w.-]*)执行ping\b", row["quote"], re.I)
-    return (named[1] or named[2]) if named else block["device"]
+    named = PING_ORIGIN.match(row["quote"])
+    return named[1] if named else block["device"]
 
 
-def submitted_pings(sources):
-    """Newest device/target block is current; older captures remain traceable."""
+def _ping_observations(blocks):
+    """Use the latest complete observation for each device, source address and destination."""
     current, reported, observations = {}, [], []
-    for block in evidence_blocks(sources):
-        grouped = {}
-        for row in parse_ping_records(block["lines"]):
+    for block in blocks:
+        for row in parse_ping_records(block["lines"], command=block["command"]):
             device = ping_device(block, row)
             evidence = [citation(block, item["line"]) for item in row["evidence"]]
-            item = {**row, "source_id":block["source_id"], "device":block["material"], "test_device":device,
-                    "line":evidence[0]["line"], "line_end":evidence[-1]["line"], "quote":evidence[0]["quote"], "evidence":evidence}
+            item = {**row, "source_id": block["source_id"], "device": block["material"], "test_device": device,
+                    "line": evidence[0]["line"], "line_end": evidence[-1]["line"], "quote": evidence[0]["quote"],
+                    "evidence": evidence}
             if block["kind"] == "user_message" and row["line_end"] == row["line"]:
                 reported.append(item)
             else:
                 observations.append(item)
-                grouped.setdefault((device.casefold(), row["target"]), []).append(item)
-        current.update(grouped)
-    active = [item for items in current.values() for item in items]
-    # Current raw output pasted in chat replaces the same target's older upload.
-    targets = {item["target"] for item in active if item["source_id"] == "message:current"}
-    active = [item for item in active if item["source_id"] == "message:current" or item["target"] not in targets]
-    return active, reported, [item for item in observations if item not in active]
+                current[(device.casefold(), (row["target"], row.get("source_address")))] = item
+    from_message = [(path, item) for (_, path), item in current.items() if item["source_id"] == "message:current"]
+    unnamed_paths = {path for path, item in from_message if item["test_device"] == item["device"]}
+    named_paths = {path for path, item in from_message if item["test_device"] != item["device"]}
+    earlier_counts = Counter(path for (_, path), item in current.items() if item["source_id"] != "message:current")
+    # Preserve an unlabeled retest only when its source address and target have a single earlier origin.
+    replaced_paths = {path for path in unnamed_paths - named_paths if earlier_counts[path] == 1}
+    active = [item for (_, path), item in current.items()
+              if item["source_id"] == "message:current" or path not in replaced_paths]
+    active_refs = {(item["source_id"], item["line"]) for item in active}
+    superseded = [item for item in observations if (item["source_id"], item["line"]) not in active_refs]
+    return active, reported, superseded
 
 
-def check_goals(criteria, sources, *, include_history=False):
+def submitted_pings(sources):
+    """Return current, reported and superseded Ping results with their evidence."""
+    return _ping_observations(evidence_blocks(sources))
+
+
+def check_goals(criteria, sources, *, include_history=False, previous_materials=None):
     # A different upload order can renumber a source while its quoted instruction stays the same.
     by_name = {source["device"]: source for source in sources.values()}
     rebound = []
@@ -191,6 +244,8 @@ def check_goals(criteria, sources, *, include_history=False):
             goal = {**goal, "instruction": {**ref, "source_id": source["source_id"]}}
         rebound.append(goal)
     criteria = rebound
+    neighbor_sources = (current_runtime_sources(sources, previous_materials)
+                        if any(goal["kind"] == "ospf_neighbor" for goal in criteria) else sources)
     blocks = evidence_blocks(sources, include_history=include_history)
     explicit = explicit_area_goals(sources)
     area_lines = {(g["instruction"]["source_id"], g["instruction"]["line"]) for g in explicit}
@@ -199,17 +254,24 @@ def check_goals(criteria, sources, *, include_history=False):
         (g["kind"] == "ospf_interface_area" and (g["device"].casefold(), interface_id(g["target"]), area_id(g["expected"].strip())) in area_keys)
         or (g["kind"] == "config_contains" and g["target"].strip().lower().startswith("interface ")
             and (g["instruction"]["source_id"], g["instruction"]["line"]) in area_lines))] + explicit
+    pings = _ping_observations(blocks)[0] if any(goal["kind"] == "reachability" for goal in active) else []
     checks = []
     for goal in active:
         matching = [block for block in blocks if not goal["device"] or block["device"].casefold() == goal["device"].casefold()]
         if goal["kind"] == "reachability":
-            status, detail, evidence = _ping(goal, blocks)
+            status, detail, evidence = _ping(goal, pings)
         elif goal["kind"] == "route_protocol":
             status, detail, evidence = _route(goal, matching)
         elif goal["kind"] == "ospf_interface_area":
             status, detail, evidence = _ospf_interface_area(goal, matching)
         elif goal["kind"] == "ospf_neighbor":
-            status, detail, evidence = _ospf_neighbor(goal, matching)
+            current = [block for block in matching if block["source_id"] in neighbor_sources
+                       and not neighbor_sources[block["source_id"]].get("stale_neighbor")]
+            # A new bound capture takes precedence over historical chat, and a
+            # capture pasted in this request is the most recent observation.
+            current.sort(key=lambda block: (block["source_id"] == "message:current",
+                                            block["kind"] == "submitted_command_output"))
+            status, detail, evidence = _ospf_neighbor(goal, current)
         else:
             status, detail, evidence = _config(goal, matching)
         checks.append({"id": goal["id"], "title": goal["title"], "kind": goal["kind"],
@@ -243,26 +305,14 @@ def explicit_area_goals(sources):
     return list(goals.values())
 
 
-def _ping(goal, blocks):
-    records = []
-    for block in blocks:
-        rows = [row for row in parse_ping_records(block["lines"]) if row["target"] == goal["target"]]
-        # A sentence in chat is a report; a multi-line output is an observation.
-        rows = [row for row in rows if block["kind"] != "user_message" or row["line_end"] > row["line"]]
-        grouped = {}
-        for row in rows:
-            device = ping_device(block, row)
-            if not goal["device"] or goal["device"].casefold() == device.casefold():
-                grouped.setdefault(device.casefold(), []).append(row)
-        records.extend((device, block, items) for device, items in grouped.items())
-    if not records:
+def _ping(goal, pings):
+    device = goal["device"].casefold()
+    matching = [row for row in pings if row["target"] == goal["target"]
+                and (not device or row["test_device"].casefold() == device)]
+    if not matching:
         return "needs_evidence", f"补充{goal['device'] or '源设备'}到{goal['target']}的Ping收发统计。", []
-    # Newer blocks replace the same device's older test, not other devices' tests.
-    latest = {device: (block, rows) for device, block, rows in records}
-    evidence, passed = [], True
-    for block, rows in latest.values():
-        passed &= all(row["passed"] for row in rows)
-        evidence += [citation(block, item["line"]) for row in rows for item in row["evidence"]]
+    passed = all(row["passed"] for row in matching)
+    evidence = [ref for row in matching for ref in row["evidence"]]
     return ("passed" if passed else "failed"), f"到{goal['target']}的Ping{'全部通过' if passed else '仍有丢包'}。", evidence
 
 
@@ -542,14 +592,22 @@ def _ospf_interface_area(goal, blocks):
     return ("passed" if actual == expected else "failed"), f"{device} 的 {target} 为 OSPF Area {actual}；实验要求 Area {expected}。", refs
 
 
+def complete_frr_neighbor_table(block, command, text, table):
+    return (table is not None and table["fully_parsed"] and block["complete"]
+            and command in FRR_NEIGHBOR_COMMANDS and not OUTPUT_EXCERPT.search(text))
+
+
 def _ospf_neighbor(goal, blocks):
     device, router_id, expected = goal["device"], goal["target"], goal["expected"].strip()
     missing = f"补充 {device} 的 OSPF 邻居输出以核对 Router ID {router_id} 的状态。"
     for block in reversed(blocks):
         text = "\n".join(block["lines"])
         command = " ".join(block["command"].lower().split())
-        frr_table = parse_frr_neighbors(text)
-        peers = frr_table["rows"] if frr_table is not None else parse_neighbors(text)
+        frr_table = parse_frr_neighbors(text, command=command)
+        if frr_table is not None:
+            peers = frr_table["rows"]
+        else:
+            peers = [] if command == FRR_NEIGHBOR_JSON_COMMAND else parse_neighbors(text)
         if frr_table is None and not peers and not OSPF_NEIGHBOR_COMMAND.fullmatch(command):
             continue
         # Use the latest recognized output for this device. An older Full row
@@ -557,14 +615,15 @@ def _ospf_neighbor(goal, blocks):
         matches = [peer for peer in peers if peer["router_id"] == router_id]
         states = {peer["state"].casefold(): peer["state"] for peer in matches}
         if not states:
-            if (frr_table is not None and frr_table["fully_parsed"] and block["complete"]
-                    and command == FRR_NEIGHBOR_COMMAND and not OUTPUT_EXCERPT.search(text)):
+            if complete_frr_neighbor_table(block, command, text, frr_table):
                 lines = [frr_table["header_line"]]
                 if peers:
                     lines.extend(sorted({peers[0]["line"], peers[-1]["line"]}))
                 evidence = [citation(block, number) for number in lines]
                 return "failed", f"{device} 的完整 FRRouting OSPF 邻居表中没有 Router ID {router_id}。", evidence
-            break
+            line = (frr_table["header_line"] if frr_table is not None else
+                    next((number for number, row in enumerate(block["lines"], 1) if row.strip()), None))
+            return "needs_evidence", missing, [citation(block, line)] if line is not None else []
         evidence = [citation(block, number) for number in sorted({
             peer[key] for peer in matches for key in ("line", "peer_line")
         })]
