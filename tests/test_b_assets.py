@@ -221,6 +221,66 @@ class BEvaluationTests(unittest.TestCase):
                 b.reproduce(incomplete, direct, knowledge, benchmark_dir=pack, labels_path=labels)
             self.assertFalse(incomplete.exists())
 
+    def test_request_audit_checks_original_prompts_passages_and_responses(self):
+        runtime = ROOT / 'runtime'
+        runtime.mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=runtime) as directory:
+            folder = Path(directory)
+            benchmark_dir = folder / 'pack'
+            (benchmark_dir / 'inputs').mkdir(parents=True)
+            payload = b.read(b.DATA / 'cases/02_static_ok.json')
+            case_path = benchmark_dir / 'inputs/b001.json'
+            b.write(case_path, {key: payload[key] for key in b.REQUEST_FIELDS if key != 'use_llm'} | {'use_llm': False})
+            b.write(benchmark_dir / 'manifest.json', {
+                'version': 'audit-v1', 'origin': 'public test fixture', 'device_verified': 0,
+                'review_status': 'unittest',
+                'cases': [{'id': 'b001', 'file': 'inputs/b001.json', 'sha256': b.digest(case_path)}],
+            })
+            labels = folder / 'labels.json'
+            expected = {'status': 'awaiting_verification', 'findings': [], 'unknowns': [],
+                        'family': 'linear', 'condition': 'healthy', 'case_type': 'normal'}
+            b.write(labels, {'version': 'audit-v1', 'cases': {'b001': expected}})
+            direct, enhanced = folder / 'direct.jsonl', folder / 'knowledge.jsonl'
+            passage = next(b.knowledge.chunks(b.knowledge.bundled_documents()[0]))
+            settings = {'model': 'test-model', 'provider': 'test-provider'}
+            response = {'content': json.dumps({'case_id': 'b001', **expected}), '_meta': settings}
+            with (patch.object(b.model, 'configured', return_value=True),
+                  patch.object(b.model, 'public_config', return_value=settings),
+                  patch.object(b.knowledge, 'search', return_value={'results': [passage]})):
+                for path, mode in zip((direct, enhanced), b.EVALUATION_MODES[1:]):
+                    b.run_model(path, mode, limit=1, max_tokens=256, execute=True, benchmark_dir=benchmark_dir,
+                                link_evidence='checked', completion=Mock(return_value=response))
+            result = folder / 'valid'
+            b.reproduce(result, direct, enhanced, benchmark_dir=benchmark_dir, labels_path=labels, audit_requests=True)
+            audit = b.read(result / 'request-audit.json')
+            self.assertEqual(audit['case_count'], 1)
+            self.assertEqual(audit['checked_link_cases'], 1)
+            self.assertEqual(audit['knowledge']['checked_passages'], 1)
+            self.assertEqual(audit['receipts']['model-direct']['raw_predictions_verified'], 1)
+            with patch.object(b, 'parsed_link_evidence', return_value=[]):
+                with self.assertRaisesRegex(ValueError, '链路核对证据与固定配置不一致'):
+                    b.audit_model_requests(benchmark_dir, direct, enhanced)
+
+            requests = enhanced.with_suffix('.requests.jsonl')
+            metadata_file = enhanced.with_suffix('.meta.json')
+            original, metadata = b.read(requests), b.read(metadata_file)
+            tampered = {**original, 'retrieved_context': [{**original['retrieved_context'][0], 'content': '替换后的正文'}]}
+            requests.write_text(json.dumps(tampered, ensure_ascii=False) + '\n', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, '运行时校验值'):
+                b.audit_model_requests(benchmark_dir, direct, enhanced)
+            b.write(metadata_file, {**metadata, 'requests_sha256': b.digest(requests)})
+            with self.assertRaisesRegex(ValueError, '所引用行的原文'):
+                b.reproduce(folder / 'invalid', direct, enhanced, benchmark_dir=benchmark_dir,
+                            labels_path=labels, audit_requests=True)
+            self.assertFalse((folder / 'invalid').exists())
+
+            requests.write_text(json.dumps(original, ensure_ascii=False) + '\n', encoding='utf-8')
+            b.write(metadata_file, {**metadata, 'requests_sha256': b.digest(requests)})
+            prediction = b.read(direct)
+            direct.write_text(json.dumps({**prediction, 'status': 'fault_found'}) + '\n', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, '评分字段与模型原始回复不符'):
+                b.audit_model_requests(benchmark_dir, direct, enhanced)
+
     def test_repair_trials_scores_the_selected_action_and_keeps_missing_evidence_visible(self):
         runtime = ROOT / 'runtime'
         runtime.mkdir(exist_ok=True)

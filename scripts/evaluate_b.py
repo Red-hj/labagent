@@ -37,8 +37,10 @@ REQUEST_FIELDS = {'question', 'configs', 'topology', 'requirements', 'hint_level
 LINK_EVIDENCE_CHECKS = (
     '按 parsed_links 逐条核对 topology.links 的两端。ping_targets 只用于后续连通性验证，'
     '缺少配置只针对链路中明确列出的路由设备和接口。'
-    '同一链路两端有且仅有一个明确的 OSPF 区域时，才比较它们的区域；本地进程号不同不影响区域判断。'
-    '把两端区域不一致和实验指定区域分别检查，每个违反指定区域的端点单独返回一项。'
+    '同一链路的两个端点各有一个明确的 OSPF 区域时，比较它们是否匹配。本地进程号不参与比较。'
+    '只有当前链路有 expected_ospf_area 时才检查 AREA_POLICY_VIOLATION，逐端比较实际区域和该值，'
+    '每个不符端点单独报告。该字段缺失时仍检查两端区域是否匹配。'
+    '提问中的“单区域”、其它链路的区域和知识库示例均不能为当前链路补出区域要求。'
     '使用解析出的 IPv4 网段单独检查子网，区域、网段和管理状态的问题可同时存在。'
     '只有端点配置明确含 shutdown 才报告 INTERFACE_SHUTDOWN，缺少显式状态不能证明关停。'
     '解析范围外的 OSPF 行若使相关结论无法确定，记录 UNSUPPORTED_CONFIG，'
@@ -254,6 +256,19 @@ def describe_mismatch(row, prediction):
     return details
 
 
+def _load_model_predictions(predictions, inputs):
+    results = {}
+    for line in predictions.read_text(encoding='utf-8-sig').splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        case_id = row['case_id']
+        if case_id not in inputs or case_id in results:
+            raise ValueError(f'预测文件含未知或重复编号：{case_id}')
+        results[case_id] = {'result': row, 'elapsed_ms': row.get('elapsed_ms')}
+    return results
+
+
 def benchmark(output, mode, predictions=None, *, benchmark_dir=BENCHMARK, labels_path=None, quiet=False):
     benchmark_dir = benchmark_dir.resolve()
     original = benchmark_dir == BENCHMARK
@@ -274,15 +289,7 @@ def benchmark(output, mode, predictions=None, *, benchmark_dir=BENCHMARK, labels
     else:
         if predictions is None:
             raise ValueError('模型对照需先 prepare-model，再提交真实模型返回的 JSONL')
-        results = {}
-        for line in predictions.read_text(encoding='utf-8-sig').splitlines():
-            if not line.strip():
-                continue
-            row = json.loads(line)
-            case_id = row['case_id']
-            if case_id not in inputs or case_id in results:
-                raise ValueError(f'预测文件含未知或重复编号：{case_id}')
-            results[case_id] = {'result': row, 'elapsed_ms': row.get('elapsed_ms')}
+        results = _load_model_predictions(predictions, inputs)
         model_metadata = {'predictions_sha256': digest(predictions), 'origin': '外部提交，评测脚本未调用模型'}
         metadata = predictions.with_suffix('.meta.json')
         if metadata.is_file():
@@ -535,20 +542,27 @@ def make_messages(record):
             {'role': 'user', 'content': json.dumps(body, ensure_ascii=False)}]
 
 
-def predict(record, max_tokens, completion, *, fields=('status', 'findings', 'unknowns')):
+MODEL_DIAGNOSIS_FIELDS = ('status', 'findings', 'unknowns')
+
+
+def _decoded_model_fields(raw, case_id, fields=MODEL_DIAGNOSIS_FIELDS):
+    if not isinstance(raw, str):
+        raise ValueError('no JSON content')
+    body = re.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip(), flags=re.I)
+    result = json.loads(body)
+    if not isinstance(result, dict) or result.get('case_id') != case_id:
+        raise ValueError('wrong case id')
+    return {key: result[key] for key in fields if key in result}
+
+
+def predict(record, max_tokens, completion, *, fields=MODEL_DIAGNOSIS_FIELDS):
     started = time.perf_counter()
     call, raw = {}, None
     try:
         response = completion(make_messages(record), max_tokens=max_tokens)
         call = response.get('_meta') or {}
         raw = response.get('content')
-        if not isinstance(raw, str):
-            raise ValueError('no JSON content')
-        body = re.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip(), flags=re.I)
-        result = json.loads(body)
-        if not isinstance(result, dict) or result.get('case_id') != record['case_id']:
-            raise ValueError('wrong case id')
-        row = {key: result[key] for key in fields if key in result}
+        row = _decoded_model_fields(raw, record['case_id'], fields)
     except model.ModelError as error:
         row, call = {'request_error': error.code}, error.call or {}
     except (ValueError, TypeError):
@@ -584,8 +598,7 @@ def run_model(output, mode, *, limit, max_tokens, execute, completion=model.chat
             file.write(json.dumps(record, ensure_ascii=False) + '\n')
     write(metadata, {**plan, 'origin': 'configured_chat_completion', 'model': model.public_config()['model'],
                      'provider': model.public_config()['provider'], 'requests_sha256': digest(requests),
-                     'base_inputs_sha256': hashlib.sha256(json.dumps(list(selection.items()), ensure_ascii=False,
-                                                                    sort_keys=True).encode()).hexdigest()})
+                     'base_inputs_sha256': _model_input_digest(selection)})
     with output.open('x', encoding='utf-8') as file:
         for record in records:
             row = predict(record, max_tokens, completion)
@@ -678,7 +691,130 @@ def comparison(reports):
     return '\n'.join(lines) + '\n'
 
 
-def reproduce(output, direct_predictions, knowledge_predictions, *, benchmark_dir=BENCHMARK, labels_path=None):
+def _model_input_digest(inputs):
+    return hashlib.sha256(json.dumps(list(inputs.items()), ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def _archived_model_requests(predictions, mode, inputs, manifest_hash):
+    metadata_path = predictions.with_suffix('.meta.json')
+    requests = predictions.with_suffix('.requests.jsonl')
+    metadata = read(metadata_path)
+    request_hash = digest(requests)
+    if (not isinstance(metadata, dict) or metadata.get('origin') != 'configured_chat_completion'
+            or metadata.get('mode') != mode or metadata.get('manifest_sha256') != manifest_hash
+            or type(metadata.get('max_calls')) is not int or metadata['max_calls'] != len(inputs)
+            or metadata.get('base_inputs_sha256') != _model_input_digest(inputs)):
+        raise ValueError(f'{mode} 的请求登记与固定输入清单不一致。')
+    if metadata.get('requests_sha256') != request_hash:
+        raise ValueError(f'{mode} 的请求存档与运行时校验值不一致。')
+    rows = [json.loads(line) for line in requests.read_text(encoding='utf-8-sig').splitlines() if line.strip()]
+    if any(not isinstance(row, dict) for row in rows) or [row.get('case_id') for row in rows] != list(inputs):
+        raise ValueError(f'{mode} 的案例编号或顺序与固定清单不一致。')
+    expected_fields = {'case_id', 'input', 'instruction'}
+    if link_evidence_mode(metadata) != 'none':
+        expected_fields.add('parsed_links')
+    if mode == 'model-knowledge':
+        expected_fields.update({'retrieval_query', 'retrieved_context'})
+    for row in rows:
+        case_id = row['case_id']
+        instruction = row.get('instruction')
+        if (set(row) != expected_fields or row.get('input') != inputs[case_id]
+                or not isinstance(instruction, str) or not instruction.strip()):
+            raise ValueError(f'{mode} 的 {case_id} 请求字段或内容与固定输入不一致。')
+    results = _load_model_predictions(predictions, inputs)
+    decoded = 0
+    for case_id, entry in results.items():
+        result = entry['result']
+        call = result.get('call') or {}
+        if not isinstance(call, dict) or any(key in call and call[key] != metadata.get(key)
+                                            for key in ('model', 'provider')):
+            raise ValueError(f'{mode} 的 {case_id} 调用身份与运行记录不符。')
+        if not result.get('request_error'):
+            try:
+                fields = _decoded_model_fields(result.get('raw_response'), case_id)
+            except (ValueError, TypeError) as error:
+                raise ValueError(f'{mode} 的 {case_id} 预测缺少可核对的原始回复。') from error
+            if fields != {key: result[key] for key in MODEL_DIAGNOSIS_FIELDS if key in result}:
+                raise ValueError(f'{mode} 的 {case_id} 评分字段与模型原始回复不符。')
+            decoded += 1
+    receipt = {'request_count': len(rows), 'prediction_count': len(results), 'raw_predictions_verified': decoded,
+               'missing_predictions': [case_id for case_id in inputs if case_id not in results],
+               'requests_sha256': request_hash, 'predictions_sha256': digest(predictions)}
+    return rows, receipt
+
+
+def _archived_passage(hit, documents):
+    if not isinstance(hit, dict):
+        raise ValueError('检索片段须为对象。')
+    document_id = hit.get('id')
+    document = documents.get(document_id) if isinstance(document_id, str) else None
+    chunk = hit.get('chunk_id')
+    start, end, content = hit.get('line_start'), hit.get('line_end'), hit.get('content')
+    if (document is None or not isinstance(chunk, str) or not chunk.startswith(document_id + ':')
+            or chunk == document_id + ':' or hit.get('title') != document['title']
+            or hit.get('reference_url') != document.get('reference_url', '')):
+        raise ValueError('检索片段的文档或来源与知识库原件不符。')
+    lines = document['content'].splitlines()
+    if (type(start) is not int or type(end) is not int or not 1 <= start <= end <= len(lines)
+            or not isinstance(content, str) or not content.strip()):
+        raise ValueError('检索片段缺少有效的引用行号或正文。')
+    excerpt = content.split('\n')
+    region = lines[start - 1:end]
+    if len(region) == 1:
+        aligned = content in region[0]
+    else:
+        aligned = (len(excerpt) == len(region) and region[0].endswith(excerpt[0])
+                   and region[-1].startswith(excerpt[-1]) and region[1:-1] == excerpt[1:-1])
+    if not aligned:
+        raise ValueError('检索片段正文与所引用行的原文不符。')
+    return {key: hit[key] for key in ('id', 'chunk_id', 'title', 'line_start', 'line_end', 'reference_url')}
+
+
+def audit_model_requests(benchmark_dir, direct_predictions, knowledge_predictions):
+    _, inputs = load_candidate_inputs(benchmark_dir)
+    manifest_hash = digest(benchmark_dir / 'manifest.json')
+    direct, direct_receipt = _archived_model_requests(direct_predictions, 'model-direct', inputs, manifest_hash)
+    enhanced, enhanced_receipt = _archived_model_requests(knowledge_predictions, 'model-knowledge', inputs, manifest_hash)
+    documents = {document['id']: document for document in knowledge.corpus('b-ospf')[0]}
+    records, query_hashes, ranked_lists, seen_passages = [], set(), set(), {}
+    checked_link_cases = 0
+    for left, right in zip(direct, enhanced):
+        case_id = left['case_id']
+        right_base = {key: value for key, value in right.items() if key not in {'retrieval_query', 'retrieved_context'}}
+        if left != right_base:
+            raise ValueError(f'{case_id} 的两组诊断请求使用了不同的基础输入或指令。')
+        if 'parsed_links' in left:
+            if left['parsed_links'] != parsed_link_evidence(inputs[case_id]):
+                raise ValueError(f'{case_id} 的链路核对证据与固定配置不一致。')
+            checked_link_cases += 1
+        query, hits = right['retrieval_query'], right['retrieved_context']
+        if query != retrieval_query(inputs[case_id]) or not isinstance(hits, list) or len(hits) > 3:
+            raise ValueError(f'{case_id} 的检索问法或候选数量与实验规则不一致。')
+        citations, identifiers = [], set()
+        for hit in hits:
+            try:
+                citation = _archived_passage(hit, documents)
+                chunk = citation['chunk_id']
+                if chunk in identifiers or seen_passages.setdefault(chunk, hit) != hit:
+                    raise ValueError('同一片段编号重复或对应了不同内容。')
+            except ValueError as error:
+                raise ValueError(f'{case_id} 的检索证据无法核对。{error}') from error
+            citations.append(citation)
+            identifiers.add(chunk)
+        hashed_query = hashlib.sha256(query.encode('utf-8')).hexdigest()
+        query_hashes.add(hashed_query)
+        ranked_lists.add(tuple(hit['chunk_id'] for hit in citations))
+        records.append({'case_id': case_id, 'query_sha256': hashed_query, 'references': citations})
+    return {'manifest_sha256': manifest_hash, 'case_count': len(records), 'checked_link_cases': checked_link_cases,
+            'receipts': {'model-direct': direct_receipt, 'model-knowledge': enhanced_receipt},
+            'knowledge': {'distinct_queries': len(query_hashes), 'distinct_rankings': len(ranked_lists),
+                          'with_context': sum(bool(row['references']) for row in records),
+                          'checked_passages': sum(len(row['references']) for row in records)},
+            'records': records}
+
+
+def reproduce(output, direct_predictions, knowledge_predictions, *, benchmark_dir=BENCHMARK, labels_path=None,
+              audit_requests=False):
     """Re-score stored predictions and rules with one set of inputs and labels."""
     output = output.resolve()
     runtime = (ROOT / 'runtime').resolve()
@@ -688,6 +824,7 @@ def reproduce(output, direct_predictions, knowledge_predictions, *, benchmark_di
         raise FileExistsError(f'复现报告目录已存在：{output}')
     if direct_predictions.resolve() == knowledge_predictions.resolve():
         raise ValueError('纯模型和知识增强须分别指定各自的预测文件。')
+    request_audit = audit_model_requests(benchmark_dir, direct_predictions, knowledge_predictions) if audit_requests else None
     output.parent.mkdir(parents=True, exist_ok=True)
     predictions = (None, direct_predictions, knowledge_predictions)
     with TemporaryDirectory(prefix='.b-reproduce-', dir=output.parent) as directory:
@@ -695,6 +832,8 @@ def reproduce(output, direct_predictions, knowledge_predictions, *, benchmark_di
         reports = [benchmark(staged / mode, mode, source, benchmark_dir=benchmark_dir, labels_path=labels_path, quiet=True)
                    for mode, source in zip(EVALUATION_MODES, predictions)]
         markdown = comparison(reports)
+        if request_audit is not None:
+            write(staged / 'request-audit.json', request_audit)
         (staged / '对照表.md').write_text(markdown, encoding='utf-8')
         staged.rename(output)
     return output / '对照表.md'
@@ -1258,6 +1397,7 @@ def main():
     parser.add_argument('--predictions', type=Path)
     parser.add_argument('--direct-predictions', type=Path, help='reproduce: saved direct-model JSONL')
     parser.add_argument('--knowledge-predictions', type=Path, help='reproduce: saved retrieval-augmented JSONL')
+    parser.add_argument('--audit-requests', action='store_true', help='reproduce: verify archived paired requests and evidence')
     parser.add_argument('--benchmark-dir', type=Path, default=BENCHMARK,
                         help='benchmark / prepare-model / run-model: directory with manifest.json and inputs/')
     parser.add_argument('--labels', type=Path, help='benchmark: reference labels JSON for an independent dataset')
@@ -1284,6 +1424,8 @@ def main():
     parser.add_argument('--execute', action='store_true', help='model runs: call the configured model; otherwise print plan only')
     parser.add_argument('--env-file', type=Path, help='model runs / probe-model: use a local .env without copying it')
     args = parser.parse_args()
+    if args.audit_requests and args.task != 'reproduce':
+        parser.error('--audit-requests 仅用于 reproduce')
     if args.paired and args.task != 'compare':
         parser.error('--paired 仅用于 compare')
     if args.task == 'probe-model':
@@ -1380,7 +1522,7 @@ def main():
             parser.error('reproduce 读取存档，不使用 --execute 或 --env-file')
         try:
             summary = reproduce(args.output, args.direct_predictions, args.knowledge_predictions,
-                                benchmark_dir=args.benchmark_dir, labels_path=args.labels)
+                                benchmark_dir=args.benchmark_dir, labels_path=args.labels, audit_requests=args.audit_requests)
         except (OSError, ValueError, KeyError, TypeError) as error:
             parser.error(str(error))
         print(f'复现对照表：{summary}')

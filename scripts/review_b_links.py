@@ -136,6 +136,15 @@ def _fault_evidence_change(link, claim):
     endpoints = {end['device']: end for end in link['endpoints']}
     if not devices <= endpoints.keys():
         return None
+    expected = link.get('expected_ospf_area')
+    if code == 'AREA_POLICY_VIOLATION' and expected is None:
+        return {'decision': 'no_area_requirement'}
+    if code == 'AREA_MISMATCH' and len(endpoints) == 2:
+        left, right = endpoints.values()
+        observed = _area(left)
+        if observed is not None and observed == _area(right):
+            return {'decision': 'same_area_on_both_ends', 'actual_area': observed,
+                    'config_lines': left['ospf_bindings'][0]['config_lines'] + right['ospf_bindings'][0]['config_lines']}
     if code == 'SUBNET_MISMATCH':
         if any(end['config_coverage'] != 'interface_found' for end in endpoints.values()):
             return None
@@ -153,7 +162,6 @@ def _fault_evidence_change(link, claim):
     if code == 'OSPF_NOT_ENABLED' and link['ospf_expected'] and not end.get('ipv4_address'):
         return {'decision': 'await_primary_ipv4', 'missing_ipv4_devices': [end['device']],
                 'config_lines': end['config_lines']}
-    expected = link.get('expected_ospf_area')
     if code == 'AREA_POLICY_VIOLATION' and expected is not None and _area(end) == expected:
         return {'decision': 'area_matches_requirement', 'expected_area': expected,
                 'config_lines': end['ospf_bindings'][0]['config_lines']}
