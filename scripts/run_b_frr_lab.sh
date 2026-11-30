@@ -2,8 +2,8 @@
 # Reproduce LabAgent OSPF faults in isolated Linux/FRRouting namespaces.
 set -eu
 umask 022
-case_id=${1:?usage: run_b_frr_lab.sh lab_02|lab_03|lab_02_backup|lab_02_partial OUTPUT_DIRECTORY}
-case "$case_id" in lab_02|lab_03|lab_02_backup|lab_02_partial) ;; *) echo 'Choose lab_02, lab_03, lab_02_backup or lab_02_partial.' >&2; exit 2;; esac
+case_id=${1:?usage: run_b_frr_lab.sh lab_02|lab_03|lab_02_backup|lab_02_partial|reviewed OUTPUT_DIRECTORY [link|area|combined R1|R2 [1|2|3]]}
+case "$case_id" in lab_02|lab_03|lab_02_backup|lab_02_partial|reviewed) ;; *) echo 'Unknown FRRouting case.' >&2; exit 2;; esac
 out=${2:?supply an absolute output directory}
 case "$out" in /*) ;; *) echo 'Use an absolute output directory.' >&2; exit 2;; esac
 [ "$(id -u)" = 0 ] || { echo 'Run as root in a Linux FRRouting lab.' >&2; exit 2; }
@@ -15,6 +15,15 @@ done
 if [ "$case_id" = lab_02_backup ] && { [ ! -x "$frrdir/staticd" ] || [ ! -x "$frrdir/mgmtd" ]; }; then
     echo 'Install FRRouting staticd and mgmtd for lab_02_backup.' >&2
     exit 2
+fi
+if [ "$case_id" = reviewed ]; then
+    profile=${3:?choose link, area or combined}
+    side=${4:?choose R1 or R2}
+    fault_area=${5:-1}
+    case "$profile" in link|area|combined) ;; *) exit 2 ;; esac
+    case "$side" in R1|R2) ;; *) exit 2 ;; esac
+    case "$fault_area" in 1|2|3) ;; *) exit 2 ;; esac
+    command -v python3 >/dev/null
 fi
 mkdir "$out"
 tmp=$(mktemp -d /tmp/labagent-ospf.XXXXXX)
@@ -41,7 +50,13 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-timestamp() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+timestamp() {
+    if [ "$case_id" = reviewed ]; then
+        python3 -c 'from datetime import datetime, timezone; print(datetime.now(timezone.utc).isoformat())'
+    else
+        date -u +%Y-%m-%dT%H:%M:%SZ
+    fi
+}
 printf '%s\n' "$case_id" > "$out/case.txt"
 timestamp > "$out/started-at.txt"
 uname -sr > "$out/platform.txt"
@@ -159,6 +174,62 @@ change_area() {
     vty "$r2" -c 'configure terminal' -c 'interface transit' \
         -c "no ip ospf area $1" -c "ip ospf area $2" -c 'end'
 }
+
+if [ "$case_id" = reviewed ]; then
+    printf '%s\n' "$profile" > "$out/reviewed-profile.txt"
+    printf '%s\n' "$tag" > "$out/reviewed-id.txt"
+    observed_ns=$r2
+    if [ "$side" = R1 ]; then observed_ns=$r1; fi
+    fault_area="0.0.0.$fault_area"
+    wait_state up
+    if [ "$profile" != link ]; then
+        vty "$observed_ns" -c 'configure terminal' -c 'interface transit' -c 'no ip ospf area 0.0.0.0' \
+            -c "ip ospf area $fault_area" -c 'end' > "$out/inject.txt" 2>&1
+    fi
+    if [ "$profile" != area ]; then ip -n "$observed_ns" link set dev transit down; fi
+    wait_state down
+    capture fault
+    timestamp > "$out/baseline-ready.txt"
+    case "$profile" in
+        link) reviewed_stages='link-restored' ;;
+        area) reviewed_stages='area-restored' ;;
+        combined) reviewed_stages='link-restored area-restored' ;;
+    esac
+    for step in $reviewed_stages; do
+        for attempt in $(seq 1 300); do
+            if [ -f "$out/review-stop.txt" ]; then exit 0; fi
+            if [ -f "$out/$step-ready.txt" ]; then break; fi
+            sleep 1
+        done
+        test -f "$out/$step-ready.txt"
+        expected_cli="$out/$step-expected.txt"
+        approved="$out/$step-approved.txt"
+        if [ "$step" = link-restored ]; then
+            printf '%s\n' 'ip link set dev transit up' > "$expected_cli"
+        else
+            printf '%s\n' 'configure terminal' 'interface transit' "no ip ospf area $fault_area" \
+                'ip ospf area 0.0.0.0' 'end' > "$expected_cli"
+        fi
+        cmp -s "$expected_cli" "$approved" || exit 2
+        vty "$observed_ns" -c 'show running-config' > "$out/$step-device-before.txt"
+        grep -Fxq "hostname $side" "$out/$step-device-before.txt"
+        timestamp > "$out/$step-execution-started.txt"
+        if [ "$step" = link-restored ]; then
+            ip -n "$observed_ns" link set dev transit up > "$out/$step-change-output.txt" 2>&1
+            if [ "$profile" = combined ]; then wait_state down; else wait_state up; fi
+        else
+            vty "$observed_ns" -c 'configure terminal' -c 'interface transit' -c "no ip ospf area $fault_area" \
+                -c 'ip ospf area 0.0.0.0' -c 'end' > "$out/$step-change-output.txt"
+            wait_state up
+        fi
+        printf '%s\n' "$side" > "$out/$step-device.txt"
+        cp "$expected_cli" "$out/$step-issued.txt"
+        capture "$step"
+        timestamp > "$out/$step-completed.txt"
+    done
+    timestamp > "$out/completed-at.txt"
+    exit 0
+fi
 
 primary_route='via '
 if [ "$case_id" = lab_02_backup ]; then primary_route='proto ospf'; fi
