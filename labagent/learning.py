@@ -74,9 +74,10 @@ STEP_TOOL = {"type": "function", "function": {"name": "submit_learning_step",
         "current_step": {"type": "string"}, "explanation": {"type": "string"},
         "action": {"type": "string"}, "expected_observation": {"type": "string"},
         "question": {"type": "string"},
-        "evidence": {"type": "array", "items": {"type": "object", "properties": {
-            "source_id": {"type": "string"}, "line": {"type": "integer"}, "quote": {"type": "string"}},
-            "required": ["source_id", "line", "quote"], "additionalProperties": False}}},
+        "evidence": {"type": "array", "description": "已读取的原文行，由系统按材料编号和行号提取原文。",
+            "items": {"type": "object", "properties": {
+                "source_id": {"type": "string"}, "line": {"type": "integer"}},
+                "required": ["source_id", "line"], "additionalProperties": False}}},
         "required": ["stage", "current_step", "explanation", "action", "expected_observation", "question", "evidence"],
         "additionalProperties": False}}}
 

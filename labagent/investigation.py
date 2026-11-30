@@ -350,13 +350,20 @@ def _run_investigator(payload, sources, previous=None, completion=None, *, conve
     approved_tools = {tool["function"]["name"] for tool in available_tools}
     def select_check(turn):
         nonlocal calls, outcome, submission_only
-        submission_only = guided_followup and turn == round_limit - 1
+        # Reserve one retry for a rejected learning step within the existing budget.
+        submission_only = guided_followup and turn >= round_limit - 2
         emit_progress("analyzing", "正在分析本轮材料与问题…")
+        request_messages = messages
+        if submission_only:
+            request_messages = [{**messages[0], "content": messages[0]["content"] +
+                "\n检查阶段已结束。用submit_learning_step给出一项能执行的检查和预期观察。"
+                "学生口述可用于选择检查，实际设备状态仍须由设备输出支持。上一条工具结果有校验错误时，按错误修正后提交。"},
+                *messages[1:]]
         if completion is not None:
-            message = completion(messages)
+            message = completion(request_messages)
         else:
             choice = {"tool_choice": "required"} if submission_only else {}
-            message = chat_completion(messages, tools=[STEP_TOOL] if submission_only else available_tools,
+            message = chat_completion(request_messages, tools=[STEP_TOOL] if submission_only else available_tools,
                                       max_tokens=bounded_setting("LABAGENT_OPEN_MAX_TOKENS", 1600, 256, 2048), **choice)
         if not isinstance(message, dict):
             raise ValueError("invalid response")
@@ -364,6 +371,9 @@ def _run_investigator(payload, sources, previous=None, completion=None, *, conve
             metadata.append({"round": turn + 1, **message["_meta"]})
         calls = message.get("tool_calls")
         if not isinstance(calls, list) or not 1 <= len(calls) <= 8:
+            if submission_only and turn < round_limit - 1:
+                calls = []
+                return False
             outcome = {"status": "no_evidence", "message": "模型未按工具协议提交有出处的结果，未采纳其回答。", **info()}
             return True
         messages.append({"role": "assistant", "content": None, "tool_calls": calls})
@@ -459,7 +469,9 @@ def _run_investigator(payload, sources, previous=None, completion=None, *, conve
         try:
             emit_progress("learning_review", "正在核对提示级别、原文依据和当前步骤…")
             diagnostic_context["goal_assessment"] = assess_goals(diagnostic_context, sources, seen, payload, previous_materials)
-            observation = validate_step(pending_learning, active_learning, lambda ref: checked_citation(ref, sources, seen), diagnostic_context)
+            observation = validate_step(pending_learning, active_learning,
+                                        lambda ref: checked_citation(ref, sources, seen, allow_line_reference=True),
+                                        diagnostic_context)
             if ground_ping_text(observation["learning"]["action"], submitted_host_addresses(payload, sources)) != observation["learning"]["action"]:
                 raise ValueError("先索要目标端点的实际IP，不用示例地址代替学生当前实验地址")
             if diagnostic_context["goal_assessment"]:
