@@ -37,8 +37,10 @@ REQUEST_FIELDS = {'question', 'configs', 'topology', 'requirements', 'hint_level
 LINK_EVIDENCE_CHECKS = (
     '按 parsed_links 逐条核对 topology.links 的两端。ping_targets 只用于后续连通性验证，'
     '缺少配置只针对链路中明确列出的路由设备和接口。'
-    '同一链路两端有且仅有一个明确的 OSPF 区域时，才比较它们的区域；本地进程号不同不影响区域判断。'
-    '把两端区域不一致和实验指定区域分别检查，每个违反指定区域的端点单独返回一项。'
+    '同一链路的两个端点各有一个明确的 OSPF 区域时，比较它们是否匹配。本地进程号不参与比较。'
+    '只有当前链路有 expected_ospf_area 时才检查 AREA_POLICY_VIOLATION，逐端比较实际区域和该值，'
+    '每个不符端点单独报告。该字段缺失时仍检查两端区域是否匹配。'
+    '提问中的“单区域”、其它链路的区域和知识库示例均不能为当前链路补出区域要求。'
     '使用解析出的 IPv4 网段单独检查子网，区域、网段和管理状态的问题可同时存在。'
     '只有端点配置明确含 shutdown 才报告 INTERFACE_SHUTDOWN，缺少显式状态不能证明关停。'
     '解析范围外的 OSPF 行若使相关结论无法确定，记录 UNSUPPORTED_CONFIG，'

@@ -135,6 +135,15 @@ class LinkReviewTests(unittest.TestCase):
         split = review.normalize_prediction(policy, both)
         self.assertEqual([row['devices'] for row in split['findings']], [['R1'], ['R2']])
         self.assertEqual(review.screen_fault_claims(policy, split), (split, []))
+        area_mismatch = {'code': 'AREA_MISMATCH', 'link_id': 'r1-r2', 'devices': ['R1', 'R2']}
+        extra_mismatch = {**split, 'findings': [*split['findings'], area_mismatch]}
+        screened, changes = review.screen_fault_claims(policy, extra_mismatch)
+        self.assertEqual(screened['status'], 'fault_found')
+        self.assertEqual(screened['findings'], split['findings'])
+        self.assertEqual(changes[0]['decision'], 'same_area_on_both_ends')
+        self.assertEqual(changes[0]['actual_area'], '0.0.0.1')
+        self.assertEqual({line['device'] for line in changes[0]['config_lines']}, {'R1', 'R2'})
+        self.assertEqual(review.claim_issues(policy, screened), [])
 
         mismatch = example_request('01_area_mismatch')
         first, second = split['findings']
@@ -145,7 +154,12 @@ class LinkReviewTests(unittest.TestCase):
 
         inputs = {**mismatch['input'], 'requirements': {}}
         unspecified = {**mismatch, 'parsed_links': evaluator.parsed_link_evidence(inputs)}
-        self.assertEqual(review.screen_fault_claims(unspecified, split), (split, []))
+        combined = {**both, 'findings': [*both['findings'], area_mismatch]}
+        screened, changes = review.screen_fault_claims(unspecified, combined)
+        self.assertEqual(screened['status'], 'fault_found')
+        self.assertEqual(screened['findings'], [area_mismatch])
+        self.assertEqual(changes, [{'claim': both['findings'][0], 'decision': 'no_area_requirement'}])
+        self.assertEqual(review.claim_issues(unspecified, screened), [])
 
     def test_persistent_evidence_conflict_keeps_the_initial_prediction(self):
         request = example_request()
