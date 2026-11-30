@@ -249,13 +249,17 @@ class BEvaluationTests(unittest.TestCase):
                   patch.object(b.knowledge, 'search', return_value={'results': [passage]})):
                 for path, mode in zip((direct, enhanced), b.EVALUATION_MODES[1:]):
                     b.run_model(path, mode, limit=1, max_tokens=256, execute=True, benchmark_dir=benchmark_dir,
-                                completion=Mock(return_value=response))
+                                link_evidence='checked', completion=Mock(return_value=response))
             result = folder / 'valid'
             b.reproduce(result, direct, enhanced, benchmark_dir=benchmark_dir, labels_path=labels, audit_requests=True)
             audit = b.read(result / 'request-audit.json')
             self.assertEqual(audit['case_count'], 1)
+            self.assertEqual(audit['checked_link_cases'], 1)
             self.assertEqual(audit['knowledge']['checked_passages'], 1)
             self.assertEqual(audit['receipts']['model-direct']['raw_predictions_verified'], 1)
+            with patch.object(b, 'parsed_link_evidence', return_value=[]):
+                with self.assertRaisesRegex(ValueError, '链路核对证据与固定配置不一致'):
+                    b.audit_model_requests(benchmark_dir, direct, enhanced)
 
             requests = enhanced.with_suffix('.requests.jsonl')
             metadata_file = enhanced.with_suffix('.meta.json')

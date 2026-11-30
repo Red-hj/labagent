@@ -775,11 +775,16 @@ def audit_model_requests(benchmark_dir, direct_predictions, knowledge_prediction
     enhanced, enhanced_receipt = _archived_model_requests(knowledge_predictions, 'model-knowledge', inputs, manifest_hash)
     documents = {document['id']: document for document in knowledge.corpus('b-ospf')[0]}
     records, query_hashes, ranked_lists, seen_passages = [], set(), set(), {}
+    checked_link_cases = 0
     for left, right in zip(direct, enhanced):
         case_id = left['case_id']
         right_base = {key: value for key, value in right.items() if key not in {'retrieval_query', 'retrieved_context'}}
         if left != right_base:
             raise ValueError(f'{case_id} 的两组诊断请求使用了不同的基础输入或指令。')
+        if 'parsed_links' in left:
+            if left['parsed_links'] != parsed_link_evidence(inputs[case_id]):
+                raise ValueError(f'{case_id} 的链路核对证据与固定配置不一致。')
+            checked_link_cases += 1
         query, hits = right['retrieval_query'], right['retrieved_context']
         if query != retrieval_query(inputs[case_id]) or not isinstance(hits, list) or len(hits) > 3:
             raise ValueError(f'{case_id} 的检索问法或候选数量与实验规则不一致。')
@@ -798,7 +803,7 @@ def audit_model_requests(benchmark_dir, direct_predictions, knowledge_prediction
         query_hashes.add(hashed_query)
         ranked_lists.add(tuple(hit['chunk_id'] for hit in citations))
         records.append({'case_id': case_id, 'query_sha256': hashed_query, 'references': citations})
-    return {'manifest_sha256': manifest_hash, 'case_count': len(records),
+    return {'manifest_sha256': manifest_hash, 'case_count': len(records), 'checked_link_cases': checked_link_cases,
             'receipts': {'model-direct': direct_receipt, 'model-knowledge': enhanced_receipt},
             'knowledge': {'distinct_queries': len(query_hashes), 'distinct_rankings': len(ranked_lists),
                           'with_context': sum(bool(row['references']) for row in records),
