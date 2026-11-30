@@ -980,9 +980,13 @@ def _repair_input(case_id, run, *, checked_goals=False, baseline_phase='baseline
 def prepare_repair_inputs(manifest_path, *, checked_goals=False):
     requests, fingerprints = [], set()
     for trial in _repair_manifest(manifest_path, ('case_id', 'run')):
-        request = _repair_input(trial['case_id'], read(manifest_path.parent / trial['run']),
-                                checked_goals=checked_goals, baseline_phase=trial.get('baseline_phase', 'baseline'))
+        run = read(manifest_path.parent / trial['run'])
+        phase = trial.get('baseline_phase', 'baseline')
+        request = _repair_input(trial['case_id'], run, checked_goals=checked_goals, baseline_phase=phase)
         fingerprint = request['baseline_fingerprint']
+        if 'baseline_fingerprint' in trial and (
+                phase != run['phases'][-1]['id'] or fingerprint != trial['baseline_fingerprint']):
+            raise ValueError(f'{trial["case_id"]} 的后续诊断基线已更新，请重新生成后续清单。')
         if fingerprint in fingerprints:
             raise ValueError(f'故障基线和目标重复：{trial["case_id"]}')
         fingerprints.add(fingerprint)
@@ -1226,7 +1230,7 @@ def repair_trials(manifest_path, suggestions_path=None, *, sequence=False):
     return report
 
 
-def _pending_repair(run, suggestions_by_baseline, executed_cases):
+def _latest_repair_suggestions(run, suggestions_by_baseline, executed_cases):
     latest = run['phases'][-1]
     fingerprint = _repair_baseline_fingerprint(run['goals'], latest)
     captured = datetime.fromisoformat(latest['captured_at'])
@@ -1239,6 +1243,10 @@ def _pending_repair(run, suggestions_by_baseline, executed_cases):
                 eligible.append(suggestion)
         except (KeyError, TypeError, ValueError):
             continue
+    return fingerprint, eligible
+
+
+def _pending_repair(eligible):
     if len(eligible) != 1:
         return None
     suggestion, = eligible
@@ -1249,7 +1257,7 @@ def _pending_repair(run, suggestions_by_baseline, executed_cases):
     return None
 
 
-def repair_batch(manifest_path, roster_path, suggestions_path=None):
+def repair_batch(manifest_path, roster_path, suggestions_path=None, *, followup_dir=None):
     roster = _repair_manifest(roster_path, ('case_id', 'run'))
     trials = _repair_manifest(manifest_path, ('case_id', 'run', 'candidate'), allow_empty=True)
     suggestions = _repair_suggestions(suggestions_path) if suggestions_path is not None else None
@@ -1269,7 +1277,7 @@ def repair_batch(manifest_path, roster_path, suggestions_path=None):
             raise ValueError(f'执行条目 {trial["case_id"]} 未在批次名单登记。')
         groups[path].append(trial)
 
-    runs, run_ids = [], set()
+    runs, run_ids, followups = [], set(), []
     executed_cases = {trial['case_id'] for trial in trials}
     for entry, path in zip(roster, paths):
         row = dict(entry)
@@ -1304,15 +1312,27 @@ def repair_batch(manifest_path, roster_path, suggestions_path=None):
                 row.update(status='already_passed' if passed == len(checks) else 'not_executed',
                            goal_progress=[passed], goals=len(checks), steps=[])
             if row['status'] in {'ineffective', 'not_executed'}:
-                pending = _pending_repair(run, by_baseline, executed_cases)
+                fingerprint, eligible = _latest_repair_suggestions(run, by_baseline, executed_cases)
+                pending = _pending_repair(eligible)
                 if pending is not None:
                     row['pending'] = pending
                     if row['status'] == 'not_executed':
                         row['status'] = 'needs_information'
+                if (followup_dir is not None and row['status'] == 'ineffective' and len(steps) < 6
+                        and not eligible and (suggestions is None or row['suggestion_match'] == 'matched')):
+                    case_id = f'{entry["case_id"]}-step-{len(steps) + 1}'
+                    reference = os.path.relpath(path, followup_dir) if path.drive == followup_dir.drive else str(path)
+                    followups.append({'case_id': case_id, 'run': reference, 'baseline_phase': steps[-1]['candidate'],
+                                      'baseline_fingerprint': fingerprint})
         except (KeyError, TypeError, AttributeError, IndexError, ValueError) as error:
             row.update(status='needs_evidence', detail=str(error))
         runs.append(row)
 
+    if followup_dir is not None:
+        collisions = {trial['case_id'] for trial in followups} & (executed_cases | (suggestions or {}).keys())
+        if collisions:
+            raise ValueError(f'后续诊断的案例编号已使用：{", ".join(sorted(collisions))}')
+        return {'trials': followups}
     report = {'runs': runs, **_repair_trial_counts(runs)}
     totals = report['counts']
     report['execution_coverage'] = score(totals.get('effective', 0) + totals.get('ineffective', 0), len(runs))
@@ -1414,6 +1434,8 @@ def main():
     repair_scope = parser.add_mutually_exclusive_group()
     repair_scope.add_argument('--sequence', action='store_true', help='repair-trials: score consecutive steps in one run')
     repair_scope.add_argument('--batch-cases', type=Path, help='repair-trials: initial roster of independent runs')
+    parser.add_argument('--followup-only', action='store_true',
+                        help='repair-trials: use batch evidence to write the next round of model inputs')
     repair_prompt = parser.add_mutually_exclusive_group()
     repair_prompt.add_argument('--checked-goals', action='store_true',
                                help='run-repair-model: include goal status checked from baseline observations')
@@ -1453,6 +1475,8 @@ def main():
         return 0
     if (args.sequence or args.batch_cases is not None) and args.task != 'repair-trials':
         parser.error('--sequence 和 --batch-cases 仅用于 repair-trials')
+    if args.followup_only and (args.task != 'repair-trials' or args.batch_cases is None):
+        parser.error('--followup-only 需要 repair-trials 和 --batch-cases')
     if args.suggestions is not None and args.task not in {'repair-trials', 'register-repair'}:
         parser.error('--suggestions 仅用于 repair-trials / register-repair')
     if args.task == 'register-repair' and (not args.case_id or args.suggestions is None or args.execute):
@@ -1501,6 +1525,10 @@ def main():
                 manifest = register_repair(args.trials, args.suggestions, output, args.case_id)
                 contents = json.dumps(manifest, ensure_ascii=False, indent=2)
                 message = f'已登记 {args.case_id}，复测阶段编号为 {manifest["trials"][0]["candidate"]}'
+            elif args.followup_only:
+                manifest = repair_batch(args.trials, args.batch_cases, args.suggestions, followup_dir=output.parent)
+                contents = json.dumps(manifest, ensure_ascii=False, indent=2)
+                message = f'后续诊断共 {len(manifest["trials"])} 项'
             else:
                 if args.batch_cases is not None:
                     report = repair_batch(args.trials, args.batch_cases, args.suggestions)

@@ -647,6 +647,35 @@ class BEvaluationTests(unittest.TestCase):
             self.assertEqual(report['partial_progress'], 1)
             self.assertEqual(report['runs'][1]['pending']['case_id'], 'case-2-pending')
             self.assertEqual(report['runs'][0]['goal_progress'], [0, 2, 8])
+
+            followup_dir = folder / 'next'
+            followup_dir.mkdir()
+            self.assertEqual(b.repair_batch(manifest, roster, suggestions, followup_dir=followup_dir), {'trials': []})
+            existing = [row for row in responses if row['case_id'] != 'case-2-pending']
+            suggestions.write_text(''.join(json.dumps(row) + '\n' for row in existing), encoding='utf-8')
+            followup = b.repair_batch(manifest, roster, suggestions, followup_dir=followup_dir)
+            trial, = followup['trials']
+            self.assertEqual(trial['case_id'], 'case-2-step-2')
+            prior_run = folder / 'case-2.json'
+            self.assertEqual((followup_dir / trial['run']).resolve(), prior_run.resolve())
+            run = b.read(prior_run)
+            phase = run['phases'][-1]
+            self.assertEqual(trial['baseline_phase'], phase['id'])
+            self.assertEqual(trial['baseline_fingerprint'], b._repair_baseline_fingerprint(run['goals'], phase))
+            followup_path = followup_dir / 'cases.json'
+            b.write(followup_path, followup)
+            prepared, = b.prepare_repair_inputs(followup_path)
+            self.assertEqual(prepared['baseline_fingerprint'], trial['baseline_fingerprint'])
+            existing.append({'case_id': trial['case_id'], 'commands': {'R2': ['reviewed area correction']},
+                             'missing_evidence': [], 'baseline_fingerprint': trial['baseline_fingerprint'],
+                             'received_at': phase['captured_at']})
+            suggestions.write_text(''.join(json.dumps(row) + '\n' for row in existing), encoding='utf-8')
+            self.assertEqual(b.repair_batch(manifest, roster, suggestions, followup_dir=followup_dir), {'trials': []})
+            phase['captured_at'] = (b.datetime.fromisoformat(phase['captured_at']) + timedelta(seconds=1)).isoformat()
+            b.write(prior_run, run)
+            with self.assertRaisesRegex(ValueError, '后续诊断基线已更新'):
+                b.prepare_repair_inputs(followup_path)
+
             b.write(manifest, {'trials': [{**plans[0], 'run': 'not-on-roster.json'}]})
             with self.assertRaisesRegex(ValueError, '未在批次名单'):
                 b.repair_batch(manifest, roster, suggestions)
