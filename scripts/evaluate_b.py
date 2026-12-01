@@ -70,6 +70,7 @@ FRR_ACTION_INSTRUCTION = (
 )
 MODEL_STOP_ERRORS = {'not_configured', 'configuration_error', 'authentication_failed',
                      'insufficient_balance', 'rate_limited', 'bad_request'}
+REPAIR_RETRY_ERRORS = {'timeout', 'network_error', 'rate_limited', 'provider_unavailable'}
 
 
 def read(path):
@@ -1246,18 +1247,35 @@ def _latest_repair_suggestions(run, suggestions_by_baseline, executed_cases):
     return fingerprint, eligible
 
 
-def _pending_repair(eligible):
-    if len(eligible) != 1:
+def _next_repair_step(eligible):
+    if not eligible:
         return None
-    suggestion, = eligible
-    missing = suggestion.get('missing_evidence')
-    if (not suggestion.get('request_error') and suggestion.get('commands') == {}
-            and isinstance(missing, list) and missing and all(isinstance(item, str) and item.strip() for item in missing)):
-        return {'case_id': suggestion['case_id'], 'missing_evidence': missing}
-    return None
+    decisions = []
+    for suggestion in eligible:
+        if suggestion.get('request_error'):
+            continue
+        case_id = suggestion['case_id']
+        missing = suggestion.get('missing_evidence')
+        if _recorded_commands(suggestion.get('commands')):
+            decisions.append({'status': 'awaiting_review', 'case_id': case_id})
+        elif (suggestion.get('commands') == {} and isinstance(missing, list) and missing
+              and all(isinstance(item, str) and item.strip() for item in missing)):
+            step = {'status': 'needs_information', 'case_id': case_id, 'missing_evidence': missing}
+            if suggestion.get('decision_source') == 'baseline_checks':
+                step['decision_source'] = 'baseline_checks'
+            decisions.append(step)
+    if len(decisions) > 1:
+        return {'status': 'multiple_suggestions', 'case_ids': [item['case_id'] for item in decisions]}
+    if decisions:
+        return decisions[0]
+    latest = max(eligible, key=lambda item: datetime.fromisoformat(item['received_at']))
+    error_code = latest.get('request_error')
+    if isinstance(error_code, str) and error_code:
+        return {'status': 'request_failed', 'case_id': latest['case_id'], 'error_code': error_code}
+    return {'status': 'invalid_suggestion', 'case_id': latest['case_id']}
 
 
-def repair_batch(manifest_path, roster_path, suggestions_path=None, *, followup_dir=None):
+def repair_batch(manifest_path, roster_path, suggestions_path=None, *, followup_dir=None, retry_failed=False):
     roster = _repair_manifest(roster_path, ('case_id', 'run'))
     trials = _repair_manifest(manifest_path, ('case_id', 'run', 'candidate'), allow_empty=True)
     suggestions = _repair_suggestions(suggestions_path) if suggestions_path is not None else None
@@ -1313,14 +1331,20 @@ def repair_batch(manifest_path, roster_path, suggestions_path=None, *, followup_
                            goal_progress=[passed], goals=len(checks), steps=[])
             if row['status'] in {'ineffective', 'not_executed'}:
                 fingerprint, eligible = _latest_repair_suggestions(run, by_baseline, executed_cases)
-                pending = _pending_repair(eligible)
-                if pending is not None:
-                    row['pending'] = pending
-                    if row['status'] == 'not_executed':
-                        row['status'] = 'needs_information'
+                next_step = _next_repair_step(eligible)
+                if next_step is not None:
+                    row['next_step'] = next_step
+                    if next_step['status'] == 'needs_information':
+                        row['pending'] = {key: next_step[key] for key in ('case_id', 'missing_evidence')}
+                        if row['status'] == 'not_executed':
+                            row['status'] = 'needs_information'
+                retry = bool(retry_failed and next_step and next_step['status'] == 'request_failed'
+                             and next_step['error_code'] in REPAIR_RETRY_ERRORS)
                 if (followup_dir is not None and row['status'] == 'ineffective' and len(steps) < 6
-                        and not eligible and (suggestions is None or row['suggestion_match'] == 'matched')):
+                        and (not eligible or retry) and (suggestions is None or row['suggestion_match'] == 'matched')):
                     case_id = f'{entry["case_id"]}-step-{len(steps) + 1}'
+                    if retry:
+                        case_id += f'-retry-{len(eligible)}'
                     reference = os.path.relpath(path, followup_dir) if path.drive == followup_dir.drive else str(path)
                     followups.append({'case_id': case_id, 'run': reference, 'baseline_phase': steps[-1]['candidate'],
                                       'baseline_fingerprint': fingerprint})
@@ -1340,6 +1364,7 @@ def repair_batch(manifest_path, roster_path, suggestions_path=None, *, followup_
     report['partial_progress'] = sum(row['status'] == 'ineffective'
                                      and row['goal_progress'][-1] > row['goal_progress'][0] for row in runs)
     if suggestions is not None:
+        report['next_step_counts'] = dict(Counter(row['next_step']['status'] for row in runs if 'next_step' in row))
         report['model_suggestions'] = _repair_trial_counts(row for row in runs if row.get('suggestion_match') == 'matched')
     return report
 
@@ -1436,6 +1461,8 @@ def main():
     repair_scope.add_argument('--batch-cases', type=Path, help='repair-trials: initial roster of independent runs')
     parser.add_argument('--followup-only', action='store_true',
                         help='repair-trials: use batch evidence to write the next round of model inputs')
+    parser.add_argument('--retry-failed', action='store_true',
+                        help='repair-trials: include followups whose latest request failed temporarily')
     repair_prompt = parser.add_mutually_exclusive_group()
     repair_prompt.add_argument('--checked-goals', action='store_true',
                                help='run-repair-model: include goal status checked from baseline observations')
@@ -1477,6 +1504,8 @@ def main():
         parser.error('--sequence 和 --batch-cases 仅用于 repair-trials')
     if args.followup_only and (args.task != 'repair-trials' or args.batch_cases is None):
         parser.error('--followup-only 需要 repair-trials 和 --batch-cases')
+    if args.retry_failed and (not args.followup_only or args.suggestions is None):
+        parser.error('--retry-failed 需要 --followup-only 和 --suggestions')
     if args.suggestions is not None and args.task not in {'repair-trials', 'register-repair'}:
         parser.error('--suggestions 仅用于 repair-trials / register-repair')
     if args.task == 'register-repair' and (not args.case_id or args.suggestions is None or args.execute):
@@ -1526,7 +1555,8 @@ def main():
                 contents = json.dumps(manifest, ensure_ascii=False, indent=2)
                 message = f'已登记 {args.case_id}，复测阶段编号为 {manifest["trials"][0]["candidate"]}'
             elif args.followup_only:
-                manifest = repair_batch(args.trials, args.batch_cases, args.suggestions, followup_dir=output.parent)
+                manifest = repair_batch(args.trials, args.batch_cases, args.suggestions, followup_dir=output.parent,
+                                        retry_failed=args.retry_failed)
                 contents = json.dumps(manifest, ensure_ascii=False, indent=2)
                 message = f'后续诊断共 {len(manifest["trials"])} 项'
             else:
