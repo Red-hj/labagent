@@ -1,5 +1,6 @@
 """Check collected before/after evidence for the five two-router OSPF labs."""
 import argparse
+from codecs import BOM_UTF16_BE, BOM_UTF16_LE
 from datetime import datetime
 import json
 from pathlib import Path
@@ -20,12 +21,13 @@ STAGES = ('before', 'after')
 ROUTERS = ('R1', 'R2')
 TARGETS = {'PC1': '192.168.20.10', 'PC2': '192.168.10.10'}
 ROUTE_TARGETS = {'R1': (TARGETS['PC1'], '192.168.20.0/24'), 'R2': (TARGETS['PC2'], '192.168.10.0/24')}
-RAW_FILES = tuple(f'{router}-{suffix}.txt' for router in ROUTERS for suffix in ('config', 'ospf', 'routes')) + tuple(
-    f'{pc}-ping.txt' for pc in TARGETS
-)
 REAL_SOURCES = ('vrp_device', 'vrp_simulator')
 TERMINAL_COMMANDS = {'display current-configuration': 'config', 'display ospf peer': 'ospf',
                      'display ip routing-table': 'routes'}
+CAPTURE_FILES = {f'{router}-{kind}.txt': (router, command)
+                 for router in ROUTERS for command, kind in TERMINAL_COMMANDS.items()}
+CAPTURE_FILES.update({f'{pc}-ping.txt': (pc, f'ping {target}') for pc, target in TARGETS.items()})
+RAW_FILES = tuple(CAPTURE_FILES)
 REPAIR_QUESTIONS = {
     'before': '请按实验要求核对故障阶段，指出是哪台设备的接口区域不符，并引用配置、邻居、路由表或 Ping 原文。',
     'after': '这是同一实验修改后新采集的材料。请按实验要求复测，分别核对双端邻居、路由来源和双向 Ping。',
@@ -53,6 +55,18 @@ def reports_zero_peers(text):
 
 
 def check_stage(template, expected, files, *, healthy, require_route_evidence=False):
+    evidence = {}
+    if require_route_evidence:
+        issues = []
+        for name, (device, command) in CAPTURE_FILES.items():
+            try:
+                evidence[name] = observation_material(device, command, files[name])
+            except ValueError as error:
+                issues.append(str(error))
+        if issues:
+            return {'config_fingerprint': None, 'config_match': None, 'diagnosis_status': 'needs_information',
+                    'full_neighbor_sources': [], 'selected_routes': {}, 'pings': {}, 'issues': issues}
+
     payload = {**template, 'configs': {r: files[f'{r}-config.txt'] for r in ROUTERS}, 'use_llm': False}
     static = diagnose(payload, _explain=False)
     errors = []
@@ -116,11 +130,7 @@ def check_stage(template, expected, files, *, healthy, require_route_evidence=Fa
         # and a missing route counts only if the public table is demonstrably complete.
         selected = {}
         for router, (destination, prefix) in ROUTE_TARGETS.items():
-            try:
-                materials = {f'{router}-routes.log': observation_material(router, 'display ip routing-table', files[f'{router}-routes.txt'])}
-            except ValueError as error:
-                errors.append(str(error))
-                continue
+            materials = {f'{router}-routes.log': evidence[f'{router}-routes.txt']}
             blocks = evidence_blocks(source_bundle({'configs': materials})[0])
             lookup = check_route_selection(router, destination, blocks)
             if lookup['status'] == 'no_match':
@@ -150,22 +160,39 @@ def read_json(path):
     return json.loads(path.read_text(encoding='utf-8-sig'))
 
 
+def read_terminal_text(path):
+    raw = path.read_bytes()
+    encodings = ('utf-16',) if raw.startswith((BOM_UTF16_LE, BOM_UTF16_BE)) else ('utf-8-sig', 'gb18030')
+    for encoding in encodings:
+        try:
+            text = raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        if '\x00' not in text:
+            return text.replace('\r\n', '\n').replace('\r', '\n')
+    raise ValueError(f'{path.name} 无法读取，请另存为 UTF-8、带 BOM 的 UTF-16 或 GB18030 文本。')
+
+
 def observation_material(device, command, raw):
     # Preserve a real prompt (including a filtered command) and supply one for standalone bodies.
     text = safe_text(raw).rstrip()
-    prompts = [info for line in text.splitlines() if (info := prompt_info(line)) and info[4] == 'vrp' and info[3].strip()]
-    if any(info[0].casefold() != device.casefold() for info in prompts):
-        raise ValueError(f'{device} 的 {command} 文件包含其他设备提示符，请核对来源。')
-    pc_prompt = None
-    if device in TARGETS and text and (first := prompt_info(text.splitlines()[0])) and first[4] == 'ios':
-        if first[0].casefold() not in {device.casefold(), 'pc'}:
-            raise ValueError(f'{device} 的 Ping 文件包含其他设备提示符，请核对来源。')
-        pc_prompt = first
-    if pc_prompt and pc_prompt[0].casefold() == 'pc':
-        text = f'<{device}>{command}\n' + '\n'.join(text.splitlines()[1:])
-    elif not prompts and not pc_prompt and not any(line.lstrip().startswith(f'<{device}>') for line in text.splitlines()):
-        text = f'<{device}>{command}\n{text}'
-    return text + '\n'
+    lines = text.splitlines()
+    is_pc = device in TARGETS
+    has_command = False
+    for index, line in enumerate(lines):
+        info = prompt_info(line)
+        if not info or not info[3].strip() or (info[4] != 'vrp' and not is_pc):
+            continue
+        name, _, _, actual_command, dialect = info
+        generic_pc = is_pc and dialect == 'ios' and name.casefold() == 'pc'
+        if not generic_pc and name.casefold() != device.casefold():
+            raise ValueError(f'{device} 的 {command} 文件包含其他设备提示符，请核对来源。')
+        if generic_pc:
+            lines[index] = f'<{device}>{actual_command.strip()}'
+        has_command = True
+    if not has_command and not any(line.lstrip().startswith(f'<{device}>') for line in lines):
+        lines.insert(0, f'<{device}>{command}')
+    return '\n'.join(lines) + '\n'
 
 
 def split_terminal(device, transcript):
@@ -221,7 +248,7 @@ def import_terminals(folder, phase, terminal_folder):
         source = terminal_folder / f'{device}.txt'
         if not source.is_file():
             raise ValueError(f'缺少 {source.name}；请分别保存 R1、R2、PC1、PC2 的原始终端记录。')
-        files.update(split_terminal(device, source.read_text(encoding='utf-8-sig')))
+        files.update(split_terminal(device, read_terminal_text(source)))
     if any((destination / name).exists() for name in files):
         raise ValueError(f'{phase} 已有采集文件；请使用新的采集目录，原有文件不会覆盖。')
     if terminal_folder == destination:
@@ -257,16 +284,21 @@ def check_capture(folder, *, snapshots=None):
         if stage_meta.get('complete_route_tables') is not True:
             report['issues'].append(f'{phase} 尚未确认两份路由表均为完整输出。')
         files = {}
+        unreadable = set()
         for name in RAW_FILES:
             path = folder / phase / name
             if path.is_file():
-                text = path.read_text(encoding='utf-8-sig')
+                try:
+                    text = read_terminal_text(path)
+                except ValueError as error:
+                    report['issues'].append(f'{phase}/{error}')
+                    unreadable.add(name)
+                    continue
                 if text.strip():
                     files[name] = text
-        missing = sorted(set(RAW_FILES) - set(files))
-        if missing:
-            report['issues'].extend(f'待采集：{phase}/{name}' for name in missing)
-        elif stamp is not None and stage_meta.get('complete_route_tables') is True:
+        missing = sorted(set(RAW_FILES) - files.keys() - unreadable)
+        report['issues'].extend(f'待采集：{phase}/{name}' for name in missing)
+        if not missing and not unreadable and stamp is not None and stage_meta.get('complete_route_tables') is True:
             template = read_json(directory / ('input.json' if phase == 'before' else 'repaired.json'))
             healthy = phase == 'after' or case_id == 'lab_01'
             report['stages'][phase] = {'captured_at': stamp.isoformat(), **check_stage(
