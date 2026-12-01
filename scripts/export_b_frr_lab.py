@@ -33,8 +33,8 @@ CASES = {
                [ENABLE_TRANSIT]),
     'lab_02_backup': ('OSPF 区域错误与备用静态路由', 'R2 互联接口使用 Area 1，路由切到备用静态', '恢复 R2 互联接口至 Area 0',
                       RESTORE_AREA),
-    'lab_02_partial': ('接口关闭与 OSPF 区域错误', 'R2 互联接口关闭且使用 Area 1', '启用接口并恢复 R2 互联接口至 Area 0',
-                       [ENABLE_TRANSIT, *RESTORE_AREA]),
+    'lab_02_partial': ('接口关闭与 OSPF 区域错误', 'R2 互联接口关闭且使用 Area 1', '恢复 R2 互联接口至 Area 0',
+                       RESTORE_AREA),
 }
 
 
@@ -152,6 +152,7 @@ def export_capture(folder):
     fault_count = {'lab_02': 1, 'lab_03': 0, 'lab_02_backup': 3, 'lab_02_partial': 0}[case_id]
     expected_steps = [fault_count, len(goals)]
     if case_id == 'lab_02_partial':
+        run['phase_mode'] = 'sequence'
         run['phases'].insert(1, {**captures['partial'], 'id': 'partial', 'title': '启用 R2 互联接口，保留 Area 1',
                                  'commands': {'R2': [ENABLE_TRANSIT]}})
         expected_steps.insert(1, 2)
@@ -210,6 +211,7 @@ def export_reviewed_capture(folder, output, stage, goals_path=None):
     if stages != order[:len(stages)]:
         raise ValueError('请按本实验的实际顺序追加复测阶段。')
     checks = evaluate_phase(run['goals'], step, require_captures=True)
+    run['phase_mode'] = 'sequence'
     run['phases'].append(step)
     contents = json.dumps(run, ensure_ascii=False, indent=2) + '\n'
     if stage == 'baseline':

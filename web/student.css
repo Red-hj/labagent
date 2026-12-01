@@ -1010,9 +1010,18 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg-code)
 .repair-section { border: 1px solid var(--border-subtle); border-radius: 12px; padding: 16px; margin-bottom: 20px; background: var(--bg-subtle); }
 .repair-section h4 { margin: 8px 0; font-size: 14px; line-height: 1.6; color: var(--text-primary); }
 .repair-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+.repair-progress { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 0; padding: 0; list-style: none; }
+.repair-progress li { min-width: 0; max-width: 100%; }
+.repair-progress-button { display: flex; align-items: baseline; gap: 8px; border: 1px solid var(--border-subtle); border-radius: 8px; padding: 6px 9px; background: var(--bg-surface-solid); color: var(--text-primary); text-align: left; font-size: 12px; }
+.repair-progress-button:hover { border-color: var(--accent-emerald); }
+.repair-progress-button strong { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.repair-progress-button span { overflow-wrap: anywhere; }
 .repair-card { min-width: 0; border: 1px solid var(--border-subtle); border-top: 3px solid var(--accent-amber); padding: 12px; border-radius: 10px; background: var(--bg-surface-solid); }
 .repair-card.passed { border-top-color: var(--accent-emerald); }
 .repair-score { display: block; font-size: 13px; font-weight: 650; margin: 8px 0; color: var(--text-primary); }
+.repair-change { display: inline-block; margin-inline-start: 5px; font-size: 11px; }
+.repair-change.gained { color: var(--accent-emerald); }
+.repair-change.lost { color: var(--accent-amber); }
 .repair-check { padding: 8px 0; border-top: 1px solid var(--border-subtle); font-size: 12px; line-height: 1.65; }
 .repair-check strong { font-weight: 600; }
 .repair-check.passed strong { color: var(--accent-emerald); }

@@ -519,6 +519,7 @@ def _run_investigator(payload, sources, previous=None, completion=None, *, conve
 def _repair_comparison_reply(comparisons):
     sections = []
     for comparison in comparisons:
+        sequential = comparison.get("phase_mode") == "sequence"
         stages = []
         for phase in comparison["phases"]:
             text = f'「{safe_line(str(phase["title"]))}」通过 {phase["passed_count"]}/{phase["total"]} 项。'
@@ -530,10 +531,19 @@ def _repair_comparison_reply(comparisons):
                     pending = "、".join(f'{safe_line(str(check["title"]))}（{safe_line(check["detail"]).rstrip("。")}）'
                                        for check in phase["checks"] if not check["passed"])
                     text += f"待达标项目为 {pending}。"
+            if lost := phase.get("goal_changes", {}).get("lost"):
+                titles = "、".join(safe_line(str(check["title"])) for check in phase["checks"] if check["id"] in lost)
+                text += f"本步回退项目为 {titles}。"
             stages.append(text)
         recommended = next((phase for phase in comparison["phases"] if phase["id"] == comparison["recommended"]), None)
-        conclusion = (f'「{safe_line(str(recommended["title"]))}」满足全部实验目标。'
-                      if recommended else "本次提交的阶段尚未满足全部实验目标。")
+        if sequential:
+            if len(comparison["phases"]) == 1:
+                conclusion = "已核对故障基线，提交修复后的复测可继续对照。"
+            else:
+                conclusion = "最新复测满足全部实验目标。" if recommended else "最新复测尚未满足全部实验目标。"
+        else:
+            conclusion = (f'「{safe_line(str(recommended["title"]))}」满足全部实验目标。'
+                          if recommended else "本次提交的阶段尚未满足全部实验目标。")
         sections.append("".join(stages) + conclusion)
     return "\n\n".join(sections)
 

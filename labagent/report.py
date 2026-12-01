@@ -186,17 +186,33 @@ def generate_open_report(history):
     for comparison in result.get("repair_comparisons", []):
         if comparison.get("error"):
             continue
-        rows += ["", "## 候选修复的运行对照", "", clean(comparison["title"]),
+        sequential = comparison.get("phase_mode") == "sequence"
+        heading = "## 同一轮连续复测" if sequential else "## 候选修复的运行对照"
+        rows += ["", heading, "", clean(comparison["title"]),
                  "", "运行环境：" + clean(comparison["environment"].get("image") or comparison["environment"].get("engine", "FRRouting")),
-                 "运行记录：" + clean(comparison["environment"].get("action_url", comparison["run_id"])),
-                 "", "| 方案 | 满足目标 | 各项目标的实际结果 |", "| --- | --- | --- |"]
+                 "运行记录：" + clean(comparison["environment"].get("action_url", comparison["run_id"]))]
+        if sequential and len(comparison["phases"]) > 1:
+            progress = " → ".join(f"{phase['passed_count']}/{phase['total']}" for phase in comparison["phases"])
+            rows += ["", "复测进度 " + progress]
+        label = "阶段" if sequential else "方案"
+        rows += ["", f"| {label} | 满足目标 | 各项目标的实际结果 |", "| --- | --- | --- |"]
         for phase in comparison["phases"]:
             details = "；".join(item["title"] + "：" + ("通过" if item["passed"] else "未满足") + "（" + item["detail"] + "）" for item in phase["checks"])
             rows.append(f"| {clean(phase['title'])} | {phase['passed_count']}/{phase['total']} | {clean(details)} |")
         recommended = next((phase for phase in comparison["phases"] if phase["id"] == comparison["recommended"]), None)
-        if recommended:
+        if sequential:
+            if len(comparison["phases"]) == 1:
+                rows += ["", "已核对故障基线，等待修复后的复测。"]
+            else:
+                rows += ["", "最新复测满足全部实验目标。" if recommended else "最新复测尚未满足全部实验目标。"]
+        elif recommended:
             rows += ["", "满足全部实验目标的方案：" + clean(recommended["title"])]
         for phase in comparison["phases"][1:]:
+            changes = phase.get("goal_changes", {})
+            for direction, label in (("gained", "新增通过"), ("lost", "回退至未达标")):
+                if goal_ids := changes.get(direction):
+                    titles = "、".join(clean(item["title"]) for item in phase["checks"] if item["id"] in goal_ids)
+                    rows += ["", f"- {clean(phase['title'])} · {label} {titles}"]
             for change in phase["changes"]:
                 rows += ["", clean(phase["title"]) + " · " + clean(change["device"]), "", "```diff", change["diff"], "```"]
     operations = result.get("operation_history", {})

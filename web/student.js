@@ -386,13 +386,34 @@ function renderRepairComparisons(comparisons) {
     if (comparison.error) { container.append(element("p",comparison.material + "：" + comparison.error,"message error")); continue; }
     const source = comparison.environment.image || [comparison.environment.engine, comparison.environment.platform].filter(Boolean).join(" · ");
     container.append(element("h4",comparison.title),element("p",source || "FRRouting 实际运行记录","section-note"));
+    const sequential = comparison.phase_mode === "sequence";
+    const progress = sequential && comparison.phases.length > 1 ? element("ol",undefined,"repair-progress") : null;
+    if (progress) {
+      progress.setAttribute("aria-label","连续复测进度");
+      container.append(progress);
+    }
     const grid = element("div",undefined,"repair-grid");
     for (const phase of comparison.phases) {
       const card = element("article",undefined,"repair-card " + (phase.status === "passed" ? "passed" : "incomplete"));
       card.append(element("h4",phase.title),element("strong",phase.passed_count + " / " + phase.total + " 项目标满足","repair-score"));
+      if (progress) {
+        const step = element("li"), button = element("button",undefined,"repair-progress-button");
+        button.type = "button";
+        button.append(element("strong",phase.passed_count + "/" + phase.total),element("span",phase.title));
+        card.tabIndex = -1;
+        button.addEventListener("click",() => {
+          card.focus({preventScroll:true});
+          card.scrollIntoView({block:"nearest"});
+        });
+        step.append(button);
+        progress.append(step);
+      }
       for (const check of phase.checks) {
         const row = element("div",undefined,"repair-check " + (check.passed ? "passed" : "failed"));
-        row.append(element("strong",(check.passed ? "✓ " : "○ ") + check.title),element("p",check.detail)); card.append(row);
+        const title = element("strong",(check.passed ? "✓ " : "○ ") + check.title);
+        if (phase.goal_changes?.gained.includes(check.id)) title.append(element("span","本步通过","repair-change gained"));
+        if (phase.goal_changes?.lost.includes(check.id)) title.append(element("span","本步回退","repair-change lost"));
+        row.append(title,element("p",check.detail)); card.append(row);
       }
       if (Object.keys(phase.commands).length) {
         const commands = element("details"); commands.append(element("summary","查看执行的修改命令"),element("pre",Object.entries(phase.commands).map(([device,lines])=>device + "\n" + lines.join("\n")).join("\n\n"))); card.append(commands);
@@ -407,7 +428,13 @@ function renderRepairComparisons(comparisons) {
     }
     container.append(grid);
     const recommended = comparison.phases.find(phase=>phase.id === comparison.recommended);
-    if (recommended) container.append(element("p","满足全部实验目标：" + recommended.title,"repair-recommendation"));
+    if (sequential) {
+      const latest = comparison.phases.at(-1);
+      const pending = latest.total - latest.passed_count;
+      if (comparison.phases.length === 1) container.append(element("p","提交修复后的复测可继续对照","section-note"));
+      else container.append(element("p",pending ? "最新复测还有 " + pending + " 项未达标" : "最新复测全部通过",
+        pending ? "section-note" : "repair-recommendation"));
+    } else if (recommended) container.append(element("p","满足全部实验目标：" + recommended.title,"repair-recommendation"));
     const action = comparison.environment.action_url;
     if (/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+$/.test(action || "")) {
       const link = element("a","查看这次实际运行 ↗","text-button"); link.href = action; link.target = "_blank"; link.rel = "noopener"; container.append(link);

@@ -51,6 +51,43 @@ async function previewChecks() {
   assert.equal(repairs.at(-1).length,0);
 }
 
+function repairTimelineChecks() {
+  const nodes = new Map(), visited = [];
+  const element = (tag,text,className) => ({
+    tag,text,className,children:[],append(...items){this.children.push(...items);},
+    replaceChildren(){this.children=[];},setAttribute(name,value){this[name]=value;},
+    addEventListener(name,handler){this[name]=handler;},focus(){visited.push(this.children[0].text);},scrollIntoView(){},
+  });
+  const $ = id => {
+    if (!nodes.has(id)) nodes.set(id,element("div"));
+    return nodes.get(id);
+  };
+  const stage = (id,title,passed,goal_changes) => ({
+    id,title,status:passed?"passed":"incomplete",passed_count:passed?1:0,total:1,goal_changes,changes:[],commands:{},
+    checks:[{id:"route",title:"远端 OSPF 路由",passed,detail:"主表检查",evidence:"路由原文"}],
+  });
+  const phases = [stage("baseline","故障基线",false),stage("restored","修复",true,{gained:["route"],lost:[]}),
+    stage("regressed","再次复测",false,{gained:[],lost:["route"]})];
+  const run = {title:"连续复测",environment:{},phases,recommended:null,phase_mode:"sequence"};
+  const context = vm.createContext({$,element,sessionId:null,syncWorkspaceLayout(){},
+    window:{LabWorkspace:{resultsAvailable(){}}},run});
+  vm.runInContext(part("function renderRepairComparisons(","function listedSourceLabels("),context);
+  vm.runInContext("renderRepairComparisons([run])",context);
+  const items = $("repair-comparisons").children;
+  const progress = items.find(node=>node.className==="repair-progress");
+  assert.equal(progress["aria-label"],"连续复测进度");
+  assert.deepEqual(progress.children.map(item=>item.children[0].children[0].text),["0/1","1/1","0/1"]);
+  progress.children[2].children[0].click();
+  assert.deepEqual(visited,["再次复测"]);
+  const cards = items.find(node=>node.className==="repair-grid").children;
+  assert.equal(cards[1].children[2].children[0].children[0].text,"本步通过");
+  assert.equal(cards[2].children[2].children[0].children[0].text,"本步回退");
+  assert.equal(items.at(-1).text,"最新复测还有 1 项未达标");
+  vm.runInContext('renderRepairComparisons([{...run,phase_mode:undefined,recommended:"restored",phases:run.phases.slice(0,2)}])',context);
+  assert.equal($("repair-comparisons").children.some(node=>node.className==="repair-progress"),false);
+  assert.equal($("repair-comparisons").children.at(-1).text,"满足全部实验目标：修复");
+}
+
 async function replayChecks() {
   let played=0,located=0;
   const nodes=new Map(), video={readyState:1,duration:15,play:()=>{played++;return Promise.resolve();},scrollIntoView(){}};
@@ -270,6 +307,6 @@ function historyChecks() {
   media.matches=false; media.changed(); assert.equal($("session-sidebar").hidden,false,"mobile close must not overwrite desktop preference");
 }
 
-(async()=>{await demoChecks();await previewChecks();await replayChecks();replayLinkChecks();await sameNameReplayChecks();await commandOutputChecks();historyChecks();
+(async()=>{await demoChecks();await previewChecks();repairTimelineChecks();await replayChecks();replayLinkChecks();await sameNameReplayChecks();await commandOutputChecks();historyChecks();
   console.log("Workspace interactions passed: load races, partial previews, stale results, matched video seek/play and responsive Ctrl+B sidebar");
 })().catch(error=>{console.error(error);process.exitCode=1;});

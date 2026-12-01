@@ -1,5 +1,6 @@
 """Evaluate actual FRR observations against one shared set of experiment goals."""
 import difflib
+from datetime import datetime
 import ipaddress
 import json
 import re
@@ -10,7 +11,7 @@ from .runtime_parser import parse_linux_routes, select_route_records
 
 RUN_KIND = "labagent_repair_run"
 REPAIR_TOOL = {"type":"function", "function": {"name":"compare_repair_candidates",
-    "description":"读取FRR实验运行记录，用共同实验目标重新核对故障基线与各候选修复，比较实际Ping、已安装路由来源和配置差异。返回全部目标满足的候选方案及原始观测。",
+    "description":"读取FRR实验运行记录，用共同目标核对故障基线与候选修复或同轮连续复测。连续复测逐步比较新增通过和回退，以最后一次复测判断当前状态。",
     "parameters":{"type":"object","properties":{"source_id":{"type":"string"}},"required":["source_id"],"additionalProperties":False}}}
 
 
@@ -145,30 +146,55 @@ def evaluate_phase(goals, phase, *, require_captures=False):
 def _compare_run(run, *, require_captures=False):
     if not isinstance(run, dict) or run.get("kind") != RUN_KIND or run.get("schema_version") != 1:
         raise ValueError("请选择LabAgent实验运行记录JSON")
+    mode = run.get("phase_mode", "candidates")
+    if mode not in ("candidates", "sequence"):
+        raise ValueError("实验阶段关系无效")
+    sequential = mode == "sequence"
+    minimum = 1 if sequential else 2
     goals, phases = run.get("goals"), run.get("phases")
-    if not isinstance(goals, list) or not 1 <= len(goals) <= 8 or not isinstance(phases, list) or not 2 <= len(phases) <= 7:
-        raise ValueError("运行记录需要1～8个共同目标与2～7个实验阶段")
+    if not isinstance(goals, list) or not 1 <= len(goals) <= 8 or not isinstance(phases, list) or not minimum <= len(phases) <= 7:
+        raise ValueError(f"运行记录需要1～8个共同目标与{minimum}～7个实验阶段")
     if phases[0].get("id") != "baseline":
         raise ValueError("第一阶段须为baseline故障基线")
+    if sequential:
+        if len({phase["id"] for phase in phases}) != len(phases) or len({goal["id"] for goal in goals}) != len(goals):
+            raise ValueError("连续复测的阶段编号和目标编号须各自唯一")
+        captured = [datetime.fromisoformat(phase["captured_at"]) for phase in phases]
+        if any(stamp.utcoffset() is None for stamp in captured) or any(a >= b for a, b in zip(captured, captured[1:])):
+            raise ValueError("连续复测须按带时区的采集时间依次提交")
     results = []
-    baseline = phases[0]["observations"]
+    reference_observations = phases[0]["observations"]
     for phase in phases:
         checks = evaluate_phase(goals, phase, require_captures=require_captures)
         changes = []
         for device, observed in phase["observations"].items():
-            before = baseline[device]["config"].splitlines()
+            before = reference_observations[device]["config"].splitlines()
             after = observed["config"].splitlines()
             difference = "\n".join(difflib.unified_diff(before, after, fromfile=device + "修改前", tofile=device + "修改后", lineterm=""))
             if difference:
                 changes.append({"device": device, "diff": difference})
-        results.append({"id": phase["id"], "title": phase["title"], "checks": checks,
-                        "passed_count": sum(item["passed"] for item in checks), "total": len(checks),
-                        "status": "passed" if all(item["passed"] for item in checks) else "incomplete",
-                        "commands": phase.get("commands", {}), "changes": changes})
-    successful = [row for row in results[1:] if row["status"] == "passed"]
+        result = {"id": phase["id"], "title": phase["title"], "checks": checks,
+                  "passed_count": sum(item["passed"] for item in checks), "total": len(checks),
+                  "status": "passed" if all(item["passed"] for item in checks) else "incomplete",
+                  "commands": phase.get("commands", {}), "changes": changes}
+        if sequential and results:
+            previous = results[-1]["checks"]
+            result["goal_changes"] = {
+                "gained": [check["id"] for old, check in zip(previous, checks) if check["passed"] and not old["passed"]],
+                "lost": [check["id"] for old, check in zip(previous, checks) if old["passed"] and not check["passed"]],
+            }
+        results.append(result)
+        if sequential:
+            reference_observations = phase["observations"]
+    eligible = results[-1:] if sequential and len(results) > 1 else results[1:]
+    successful = [row for row in eligible if row["status"] == "passed"]
     recommended = min(successful, key=lambda row: sum(len(lines) for lines in row["commands"].values())) if successful else None
-    return {"title": run["title"], "source": "FRR实验运行记录", "run_id": run["run_id"],
-            "environment": run["environment"], "phases": results, "recommended": recommended["id"] if recommended else None}
+    comparison = {"title": run["title"], "source": "FRR实验运行记录", "run_id": run["run_id"],
+                  "environment": run["environment"], "phases": results,
+                  "recommended": recommended["id"] if recommended else None}
+    if sequential:
+        comparison["phase_mode"] = mode
+    return comparison
 
 
 def compare_run(run, *, require_captures=False):

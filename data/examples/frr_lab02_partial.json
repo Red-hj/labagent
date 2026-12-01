@@ -1,6 +1,7 @@
 {
   "kind": "labagent_repair_run",
   "schema_version": 1,
+  "phase_mode": "sequence",
   "run_id": "lab_02_partial-frr-20261125T141008",
   "title": "B 组实测：接口关闭与 OSPF 区域错误与修复",
   "started_at": "2026-11-25T14:10:08+00:00",
@@ -444,10 +445,9 @@
         }
       },
       "id": "restore",
-      "title": "启用接口并恢复 R2 互联接口至 Area 0",
+      "title": "恢复 R2 互联接口至 Area 0",
       "commands": {
         "R2": [
-          "ip link set dev transit up",
           "interface transit",
           "no ip ospf area 0.0.0.1",
           "ip ospf area 0.0.0.0"
