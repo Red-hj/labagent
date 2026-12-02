@@ -56,6 +56,40 @@ class BEvidenceTests(unittest.TestCase):
         scoped = check_stage(case, expected, files, healthy=False, require_route_evidence=True)
         self.assertTrue(any('其他设备提示符' in issue for issue in scoped['issues']))
 
+    def test_real_source_rejects_mislabeled_neighbor_and_ping_evidence(self):
+        case, files = fixture(True)
+        for router in ('R1', 'R2'):
+            files[f'{router}-routes.txt'] = 'Routing Table : Public\nDestinations : 2 Routes : 2\n' + files[f'{router}-routes.txt']
+        files['R1-ospf.txt'] = '<R2>display ospf peer\n' + files['R1-ospf.txt']
+        files['PC1-ping.txt'] = ('eNSP terminal\nPC> ping 192.168.20.10\n' + files['PC1-ping.txt'] +
+                                 'PC2> ping 192.168.10.10\n')
+        result = check_stage(case, NORMAL, files, healthy=True, require_route_evidence=True)
+        self.assertTrue(any('R1' in item and '其他设备提示符' in item for item in result['issues']))
+        self.assertTrue(any('PC1' in item and '其他设备提示符' in item for item in result['issues']))
+        self.assertEqual(result['pings'], {})
+
+    def test_import_reads_windows_terminal_encodings_without_changing_sources(self):
+        base = ROOT / 'runtime/tests'
+        base.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=base) as directory:
+            root = Path(directory)
+            capture = root / 'capture'
+            capture.mkdir()
+            (capture / 'record.json').write_text('{"case_id":"lab_02"}', encoding='utf-8')
+            terminals = root / 'terminals'
+            terminals.mkdir()
+            for router, encoding in (('R1', 'gb18030'), ('R2', 'utf-16')):
+                raw = ''.join(f'<{router}>{command}\r\n终端原文\r\n' for command in TERMINAL_COMMANDS).encode(encoding)
+                (terminals / f'{router}.txt').write_bytes(raw)
+            for pc, target in (('PC1', '192.168.20.10'), ('PC2', '192.168.10.10')):
+                (terminals / f'{pc}.txt').write_text(f'PC> ping {target}\n收包统计\n', encoding='utf-8-sig')
+            originals = {path: path.read_bytes() for path in terminals.iterdir()}
+            self.assertEqual(import_terminals(capture, 'before', terminals), 8)
+            for router in ('R1', 'R2'):
+                self.assertEqual((capture / 'before' / f'{router}-config.txt').read_text(encoding='utf-8'),
+                                 f'<{router}>display current-configuration\n终端原文\n')
+            self.assertEqual({path: path.read_bytes() for path in terminals.iterdir()}, originals)
+
     def test_exports_only_checked_capture_and_keeps_phase_materials_separate(self):
         # Use an ephemeral simulation of the real-source file contract, never a shared device record.
         base = ROOT / 'runtime/tests'
@@ -90,11 +124,28 @@ class BEvidenceTests(unittest.TestCase):
                     import_terminals(capture, phase, terminals)
                 self.assertIn('PC> ping', (terminals / 'PC1.txt').read_text(encoding='utf-8'))
             self.assertEqual(check_capture(capture)['status'], 'fixture_pass')
+            route = capture / 'before/R1-routes.txt'
+            route_text = route.read_text(encoding='utf-8')
+            route.write_text(route_text, encoding='utf-16')
+            self.assertEqual(check_capture(capture)['status'], 'fixture_pass')
+            route.write_bytes(b'\x00\x00')
+            malformed = check_capture(capture)
+            self.assertEqual(malformed['status'], 'pending')
+            self.assertTrue(any('before/R1-routes.txt 无法读取' in item for item in malformed['issues']))
+            route.write_text(route_text, encoding='utf-8')
             with self.assertRaisesRegex(ValueError, '仅导出'):
                 export_capture(capture, output)
             self.assertFalse(output.exists())
             meta['source'] = 'vrp_simulator'
             record.write_text(json.dumps(meta), encoding='utf-8')
+            neighbors = capture / 'before/R1-ospf.txt'
+            original = neighbors.read_text(encoding='utf-8')
+            neighbors.write_text(original.replace('<R1>', '<R2>'), encoding='utf-8')
+            self.assertEqual(check_capture(capture)['status'], 'mismatch')
+            with self.assertRaisesRegex(ValueError, '仅导出'):
+                export_capture(capture, output)
+            self.assertFalse(output.exists())
+            neighbors.write_text(original, encoding='utf-8')
             export_capture(capture, output)
             self.assertEqual({p.name for p in (output / 'before').iterdir()}, {p.name for p in (output / 'after').iterdir()})
             self.assertEqual(len(list((output / 'after').iterdir())), 9)
