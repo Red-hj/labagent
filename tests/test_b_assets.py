@@ -646,6 +646,7 @@ class BEvaluationTests(unittest.TestCase):
             self.assertEqual(report['goal_completion'], b.score(1, 4))
             self.assertEqual(report['partial_progress'], 1)
             self.assertEqual(report['runs'][1]['pending']['case_id'], 'case-2-pending')
+            self.assertEqual(report['next_step_counts'], {'needs_information': 2})
             self.assertEqual(report['runs'][0]['goal_progress'], [0, 2, 8])
 
             followup_dir = folder / 'next'
@@ -666,11 +667,40 @@ class BEvaluationTests(unittest.TestCase):
             b.write(followup_path, followup)
             prepared, = b.prepare_repair_inputs(followup_path)
             self.assertEqual(prepared['baseline_fingerprint'], trial['baseline_fingerprint'])
-            existing.append({'case_id': trial['case_id'], 'commands': {'R2': ['reviewed area correction']},
-                             'missing_evidence': [], 'baseline_fingerprint': trial['baseline_fingerprint'],
-                             'received_at': phase['captured_at']})
+            failed = {'case_id': 'case-2-timed-out', 'request_error': 'timeout',
+                      'baseline_fingerprint': trial['baseline_fingerprint'], 'received_at': phase['captured_at']}
+            existing.append(failed)
             suggestions.write_text(''.join(json.dumps(row) + '\n' for row in existing), encoding='utf-8')
+            outcome = b.repair_batch(manifest, roster, suggestions)
+            self.assertEqual(outcome['runs'][1]['next_step'],
+                             {'status': 'request_failed', 'case_id': 'case-2-timed-out', 'error_code': 'timeout'})
             self.assertEqual(b.repair_batch(manifest, roster, suggestions, followup_dir=followup_dir), {'trials': []})
+            retried, = b.repair_batch(manifest, roster, suggestions, followup_dir=followup_dir,
+                                      retry_failed=True)['trials']
+            self.assertEqual(retried, {**trial, 'case_id': 'case-2-step-2-retry-1'})
+            failed['request_error'] = 'authentication_failed'
+            suggestions.write_text(''.join(json.dumps(row) + '\n' for row in existing), encoding='utf-8')
+            self.assertEqual(b.repair_batch(manifest, roster, suggestions, followup_dir=followup_dir,
+                                            retry_failed=True), {'trials': []})
+
+            ready = {'case_id': trial['case_id'], 'commands': {'R2': ['reviewed area correction']},
+                     'missing_evidence': [], 'baseline_fingerprint': trial['baseline_fingerprint'],
+                     'received_at': phase['captured_at']}
+            existing.append(ready)
+            suggestions.write_text(''.join(json.dumps(row) + '\n' for row in existing), encoding='utf-8')
+            outcome = b.repair_batch(manifest, roster, suggestions)
+            self.assertEqual(outcome['runs'][1]['next_step'], {'status': 'awaiting_review', 'case_id': trial['case_id']})
+            self.assertEqual(outcome['next_step_counts'], {'awaiting_review': 1, 'needs_information': 1})
+            self.assertEqual(b.repair_batch(manifest, roster, suggestions, followup_dir=followup_dir,
+                                            retry_failed=True), {'trials': []})
+
+            existing.append({**ready, 'case_id': 'case-2-other-suggestion'})
+            suggestions.write_text(''.join(json.dumps(row) + '\n' for row in existing), encoding='utf-8')
+            outcome = b.repair_batch(manifest, roster, suggestions)
+            self.assertEqual(outcome['runs'][1]['next_step'], {'status': 'multiple_suggestions',
+                             'case_ids': [trial['case_id'], 'case-2-other-suggestion']})
+            self.assertEqual(outcome['repair_effectiveness'], report['repair_effectiveness'])
+
             phase['captured_at'] = (b.datetime.fromisoformat(phase['captured_at']) + timedelta(seconds=1)).isoformat()
             b.write(prior_run, run)
             with self.assertRaisesRegex(ValueError, '后续诊断基线已更新'):
