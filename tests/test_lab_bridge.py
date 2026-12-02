@@ -161,23 +161,50 @@ class BridgeApiTests(unittest.TestCase):
             self.assertIn("10.12.0.1/24 up up", text)
             self.assertEqual(data["source"], "mcp_device_observation")
             self.assertNotIn(token, json.dumps(data))
-            with ThreadPoolExecutor(1) as worker:
-                pending = worker.submit(self.request, "/api/lab/collect", {"bridge_id": pair["id"], "tool": "lab_test_r1", "arguments": {"command": command}})
-                status, data, _ = self.request("/api/lab/agent/poll", {}, agent=True, token=token)
+            def collect_route():
+                with ThreadPoolExecutor(1) as worker:
+                    pending = worker.submit(self.request, "/api/lab/collect", {"bridge_id": pair["id"], "tool": "lab_test_r1", "arguments": {"command": command}})
+                    status, job, _ = self.request("/api/lab/agent/poll", {}, agent=True, token=token)
+                    self.assertEqual(status, 200)
+                    self.assertTrue(execute_job(lab, Peer(), job["job"]))
+                    status, output, _ = pending.result(timeout=3)
                 self.assertEqual(status, 200)
-                self.assertTrue(execute_job(lab, Peer(), data["job"]))
-                status, data, _ = pending.result(timeout=3)
-            self.assertEqual(status, 200)
+                return output
+
+            data = collect_route()
             request = {"configs": data["materials"]}
             sources, _ = source_bundle(request)
             route, _ = execute_tool("check_route_selection", {"device": "R1", "target": "192.168.20.10"}, request, sources, set())
             self.assertEqual(route["status"], "observed")
             self.assertEqual(route["routes"], [{"network": "192.168.20.0/24", "protocol": "OSPF", "next_hop": "10.12.0.2", "interface": "transit"}])
             ref = route["evidence"][0]
-            self.assertEqual(ref["line"], 5)
-            self.assertEqual(ref["quote"], next(iter(data["materials"].values())).splitlines()[4])
+            self.assertEqual(ref["line"], 6)
+            self.assertEqual(ref["quote"], next(iter(data["materials"].values())).splitlines()[5])
             wrong, _ = execute_tool("check_route_selection", {"device": "R2", "target": "192.168.20.10"}, request, sources, set())
             self.assertEqual(wrong["status"], "needs_evidence")
+
+            old_config = "sysname R1\nospf 1 router-id 1.1.1.1\nreturn"
+            new_config = old_config.replace("1.1.1.1", "1.1.1.11")
+            previous = {**data["materials"], "R1.cfg": old_config}
+            carried = {"configs": {**data["materials"], "R1.cfg": new_config}}
+            args = {"device": "R1", "target": "192.168.20.10"}
+            stale, _ = execute_tool("check_route_selection", args, carried, source_bundle(carried)[0], set(),
+                                    previous_materials=previous)
+            self.assertEqual(stale["status"], "needs_evidence")
+
+            fresh = collect_route()
+            material, original = next(iter(data["materials"].items()))
+            recaptured = fresh["materials"][material]
+            self.assertNotEqual(recaptured, original)
+            self.assertEqual(recaptured.splitlines()[3:], original.splitlines()[3:])
+            self.assertEqual(recaptured.splitlines()[2], "采集时间：" + fresh["observed_at"])
+            current = {"configs": {**fresh["materials"], "R1.cfg": new_config}}
+            observed, _ = execute_tool("check_route_selection", args, current, source_bundle(current)[0], set(),
+                                       previous_materials=previous)
+            self.assertEqual(observed["status"], "observed")
+            ref = observed["evidence"][0]
+            self.assertEqual(ref["quote"], recaptured.splitlines()[ref["line"] - 1])
+
             self.assertEqual(self.request("/api/lab/bridge/disconnect", {"id": pair["id"]})[0], 200)
             self.assertEqual(self.request("/api/lab/agent/poll", {}, agent=True, token=token)[0], 401)
 

@@ -10,6 +10,7 @@ from urllib.request import Request, urlopen
 from labagent.demos import network_access_demo
 from labagent.investigation import source_bundle, execute_tool
 from labagent.network_map import build_map, explain_path
+from labagent.report import generate_report
 from labagent.rooms import Rooms, RoomConflict
 from labagent.server import create_server
 from labagent.store import Store
@@ -24,9 +25,12 @@ def network(materials):
 class MapTests(unittest.TestCase):
     def test_measured_lab02_map_matches_both_directions_and_raw_lines(self):
         root = ROOT / "data/team_cases/lab_02/map_materials"
-        for phase in ("fault", "repaired"):
-            materials = {file.name: file.read_text(encoding="utf-8") for file in sorted((root / phase).iterdir())}
-            data = network(materials)
+        captures = {phase: {file.name: file.read_text(encoding="utf-8") for file in sorted((root / phase).iterdir())}
+                    for phase in ("fault", "repaired")}
+        for phase, baseline in (("fault", None), ("repaired", None), ("repaired", captures["fault"])):
+            materials = captures[phase]
+            sources, _ = source_bundle({"configs": materials}, previous_materials=baseline)
+            data = build_map(sources, previous_materials=baseline)
             self.assertEqual({n["id"] for n in data["nodes"]}, {"PC1", "R1", "R2", "PC2"})
             self.assertEqual({frozenset((e["source"], e["target"])) for e in data["links"]},
                              {frozenset(edge) for edge in (("PC1", "R1"), ("R1", "R2"), ("R2", "PC2"))})
@@ -108,6 +112,68 @@ class MapTests(unittest.TestCase):
         self.assertFalse(terminal)
         self.assertIn(("config:1", 35), seen)
         self.assertEqual(result["status"], "failed")
+
+    def test_path_tool_does_not_use_carried_routes_after_config_update(self):
+        old = {"R1.cfg": "sysname R1\nospf 1 router-id 1.1.1.1\nreturn",
+               "R1-route.log": "<R1>display ip routing-table\nDestination/Mask Proto Pre Cost Flags NextHop Interface\n"
+                               "10.3.3.3/32 OSPF 10 2 D 10.12.0.2 GE0/0/0"}
+        materials = {**old, "R1.cfg": old["R1.cfg"].replace("1.1.1.1", "1.1.1.11")}
+        payload = {"configs": materials}
+        sources, _ = source_bundle(payload, previous_materials=old)
+        seen = set()
+        result, _ = execute_tool("explain_network_path", {"source": "R1", "target": "10.3.3.3"},
+                                 payload, sources, seen, previous_materials=old)
+        self.assertEqual(result["status"], "needs_evidence")
+        self.assertEqual(result["steps"][0]["title"], "检查目标路由")
+        self.assertFalse(any(ref[0] == "config:2" for ref in seen))
+
+    def test_latest_linux_table_replaces_old_routes_for_path_lookup(self):
+        command = "<R1>ip route show table main\n"
+        materials = {"R1-old.log": command + "10.3.3.3/32 via 10.12.0.2 dev eth0 proto ospf",
+                     "R1-new.log": command + "10.12.0.0/24 dev eth0 proto kernel scope link"}
+        data = network(materials)
+        self.assertEqual([row["network"] for row in data["nodes"][0]["routes"]], ["10.12.0.0/24"])
+        result = explain_path(data, "R1", "10.3.3.3")
+        self.assertEqual(result["status"], "needs_evidence")
+        self.assertTrue(all(ref["device"] == "R1-new.log" for step in result["steps"] for ref in step["evidence"]))
+
+    def test_path_does_not_follow_uninstalled_or_filtered_vrp_routes(self):
+        header = "Destination/Mask Proto Pre Cost Flags NextHop Interface"
+        text = (f"<R1>display ip routing-table\nRouting Table : Public\nDestinations : 1 Routes : 1\n{header}\n"
+                "10.3.3.3/32 OSPF 10 2 R 10.12.0.2 GE0/0/0")
+        for capture, expected in ((text, "failed"), (text.replace(" R ", " D "), "observed"),
+                                  (text.replace("routing-table", "routing-table protocol ospf").replace(" R ", " D "),
+                                   "needs_evidence")):
+            with self.subTest(expected=expected):
+                result = explain_path(network({"R1-run.log": capture}), "R1", "10.3.3.3")
+                self.assertEqual(result["steps"][0]["status"], expected)
+                for step in result["steps"]:
+                    for ref in step["evidence"]:
+                        self.assertEqual(capture.splitlines()[ref["line"] - 1], ref["quote"])
+
+    def test_report_exports_path_observations_with_their_original_round_and_line(self):
+        route = "10.3.3.3/32 OSPF 10 2 D 10.12.0.2 GE0/0/0"
+        previous = {"R1.cfg": "sysname R1\nospf 1 router-id 1.1.1.1\nreturn",
+                    "R1-run.log": "<R1>display ip routing-table\nDestination/Mask Proto Pre Cost Flags NextHop Interface\n" + route}
+        changed = {**previous, "R1.cfg": previous["R1.cfg"].replace("1.1.1.1", "1.1.1.11")}
+        attempts = []
+        for materials, baseline in ((previous, None), (changed, previous)):
+            payload = {"configs": materials}
+            sources, _ = source_bundle(payload, previous_materials=baseline)
+            result, _ = execute_tool("explain_network_path", {"source": "R1", "target": "10.3.3.3"},
+                                     payload, sources, set(), previous_materials=baseline)
+            trace = {"tool": "explain_network_path", "status": "ok", "result": result}
+            attempts.append({"input": payload, "created_at": "2026-12-01T08:00:00+00:00",
+                             "result": {"mode": "open_network", "status": "needs_information",
+                                        "llm": {"status": "ok", "tool_trace": [trace, trace]}}})
+        report = generate_report({"session_id": "path-retest", "attempts": attempts,
+                                  "learning_record": {"config_revisions": 1}})
+        section = report.split("## 网络路径核对", 1)[1].split("\n## ", 1)[0]
+        first, second = section.split("### 第2轮")
+        self.assertEqual(first.count("R1 → 10.3.3.3"), 1)
+        self.assertIn("R1-run.log 第3行：" + route, first)
+        self.assertIn("补充R1的完整路由表", second)
+        self.assertNotIn(route, second)
 
     def test_screenshot_prompt_names_device_without_turning_issued_command_into_config(self):
         data = network({"error-截图识别.log": "[R2-GigabitEthernet0/0/0]ip address 10.0.0.1 255.255.255.0\nError: Wrong parameter"})

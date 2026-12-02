@@ -113,7 +113,7 @@ def generate_report(history):
     return "\n".join(rows) + "\n"
 
 
-def _goal_citation(ref, commands, outputs):
+def _report_citation(ref, commands, outputs):
     location = clean(ref["device"])
     source_id = ref.get("source_id", "")
     if source_id.startswith("output:"):
@@ -126,6 +126,38 @@ def _goal_citation(ref, commands, outputs):
         else:
             location += f"（命令输出 {clean(source_id.removeprefix('output:'))}）"
     return f"{location} 第{ref['line']}行：{clean(ref['quote'])}"
+
+
+def _attempt_output_sources(attempt):
+    commands = {(source["source_id"], source["device"]): source["command"]
+                for source in attempt["result"].get("source_manifest", [])
+                if source.get("kind") == "submitted_command_output" and source.get("command")}
+    outputs = {f"output:{index}": output["text"].splitlines()
+               for index, output in enumerate(attempt["input"].get("command_outputs", []), 1)}
+    return commands, outputs
+
+
+def _path_assessment_rows(attempts):
+    labels = {"passed": "端到端测试通过", "failed": "发现通信问题", "needs_evidence": "待补充路径证据"}
+    rows = []
+    for number, attempt in enumerate(attempts, 1):
+        paths = {}
+        for tool in attempt["result"].get("llm", {}).get("tool_trace", []):
+            if tool.get("tool") == "explain_network_path" and tool.get("status") == "ok" and (path := tool.get("result")):
+                paths[(path["source"], path["target"])] = path
+        if not paths:
+            continue
+        commands, outputs = _attempt_output_sources(attempt)
+        rows += ["", f"### 第{number}轮", ""]
+        for (source, target), result in paths.items():
+            rows.append(f"- {clean(source)} → {clean(target)}（{labels[result['status']]}）")
+            if len(result["path"]) > 1:
+                rows.append("  - 路径：" + " → ".join(clean(device) for device in result["path"]))
+            for step in result["steps"]:
+                rows.append(f"  - {clean(step['device'])} · {clean(step['title'])}。{clean(step['detail'])}")
+                for ref in step["evidence"]:
+                    rows.append("    - " + _report_citation(ref, commands, outputs))
+    return ["", "## 网络路径核对", *rows] if rows else []
 
 
 def _goal_assessment_rows(attempts):
@@ -152,16 +184,12 @@ def _goal_assessment_rows(attempts):
         rows += ["| 目标 | 状态 | 核对结果 |", "| --- | --- | --- |"]
         for check in checks:
             rows.append(f"| {clean(check['title'])} | {LABELS[check['status']]} | {clean(check['detail'])} |")
-        commands = {(source["source_id"], source["device"]): source["command"]
-                    for source in attempt["result"].get("source_manifest", [])
-                    if source.get("kind") == "submitted_command_output" and source.get("command")}
-        outputs = {f"output:{index}": output["text"].splitlines()
-                   for index, output in enumerate(attempt["input"].get("command_outputs", []), 1)}
+        commands, outputs = _attempt_output_sources(attempt)
         rows.append("")
         for check in checks:
-            rows.append("- 要求：" + _goal_citation(check["instruction"], commands, outputs))
+            rows.append("- 要求：" + _report_citation(check["instruction"], commands, outputs))
             for ref in check["evidence"]:
-                rows.append("  - 结果：" + _goal_citation(ref, commands, outputs))
+                rows.append("  - 结果：" + _report_citation(ref, commands, outputs))
     return rows
 
 
@@ -262,10 +290,17 @@ def generate_open_report(history):
     rows += ["", "## 排查方向与原文依据", ""]
     findings = []
     for number, attempt in enumerate(attempts, 1):
-        for item in attempt["result"].get("investigation", {}).get("hypotheses", []):
+        investigation = attempt["result"].get("investigation", {})
+        for item in investigation.get("hypotheses", []):
             findings += [f"- 第{number}轮：{clean(item['title'])}", "  - " + clean(item["reasoning"])]
             for citation in item["evidence"]:
                 findings.append(f"  - {clean(citation['device'])} / {citation['source_id']} 第{citation['line']}行：{clean(citation['quote'])}")
+        learning = investigation.get("learning", {})
+        if evidence := learning.get("evidence"):
+            findings.append(f"- 第{number}轮引导：{clean(learning['current_step'])}")
+            for ref in evidence:
+                origin = "学生发言 · " if ref.get("source_id", "").startswith("message:") else ""
+                findings.append(f"  - {origin}{clean(ref['device'])} 第{ref['line']}行：{clean(ref['quote'])}")
     rows += findings or [clean(analysis.get("summary") or "本轮分析尚未生成，已保留提交的实验材料。")]
     steps = []
     for attempt in attempts:
@@ -286,6 +321,7 @@ def generate_open_report(history):
             rows.append("- " + clean(lookup["detail"]))
             for ref in lookup["evidence"]:
                 rows.append(f"  - {clean(ref['device'])} 第{ref['line']}行：{clean(ref['quote'])}")
+    rows += _path_assessment_rows(attempts)
     pending = analysis.get("pending_requests", analysis.get("evidence_requests", []))
     if pending and result["status"] not in RESOLVED_STATUSES:
         rows += ["", "## 下一步", ""]

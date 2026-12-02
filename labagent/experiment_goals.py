@@ -4,6 +4,7 @@ Criteria describe successful experiments, rather than enumerating fault types.
 Device prompts delimit mixed files; source lines are preserved in every check.
 """
 from collections import Counter
+from hashlib import sha256
 import ipaddress
 from pathlib import Path
 import re
@@ -25,6 +26,7 @@ DEVICE_SECTION = re.compile(r"^\s*" + SECTION_NUMBER + r"([A-Za-z][A-Za-z0-9_.-]
 DOCUMENT_SECTION = re.compile(r"^\s*(?:[一二三四五六七八九十百]+[、．.]|\d+[、．.]\s+)\s*\S.{0,65}$")
 OBSERVATION_DEVICE = re.compile(r"设备[：:]\s*([\w][\w.-]{0,119})\s*")
 OBSERVATION_COMMAND = re.compile(r"命令[：:]\s*(\S.{0,499}?)\s*")
+OBSERVATION_CAPTURE_TIME = re.compile(r"采集时间：\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?\+00:00")
 PING_ORIGIN = re.compile(
     r"\s*([A-Za-z][\w.-]*)(?:\s*[（(]\s*" + IP.pattern + r"\s*[）)])?(?:\s*执行\s*|\s+)ping\b", re.I
 )
@@ -119,9 +121,10 @@ def evidence_blocks(sources, *, include_history=False):
         if (len(lines) >= 3 and source["kind"] in {"submitted_material", "command_output"}
                 and (named := OBSERVATION_DEVICE.fullmatch(lines[0]))
                 and (invocation := OBSERVATION_COMMAND.fullmatch(lines[1]))):
-            # Browser collection, internal MCP, and CLI upload all store the same two metadata lines.
-            # They describe the first output block; leave them out of the device parser, retaining offsets.
+            # The metadata describes the first output block. Keep its original line offsets.
             device, command, start = named[1], invocation[1], 2
+            if OBSERVATION_CAPTURE_TIME.fullmatch(lines[start]):
+                start += 1
         default_device = device
         for index in range(start, len(lines)):
             line = lines[index]
@@ -152,42 +155,85 @@ def _block(source, device, command, start, end, section=""):
             "raw_lines": source["lines"][start:end]}
 
 
-def current_runtime_sources(sources, previous_materials):
-    if previous_materials is None or not any(
-            is_config_block(block)
-            and previous_materials.get(sources[block["source_id"]]["device"]) != sources[block["source_id"]]["text"]
-            for block in evidence_blocks(sources)):
-        return sources
-    return {key: source for key, source in sources.items()
-            if source.get("collected") or source["kind"] in {"user_message", "submitted_command_output"}
-            or previous_materials.get(source["device"]) != source["text"]}
+def _block_digest(block):
+    fields = (block["device"].casefold(), block["command"], *block["lines"])
+    return sha256("\0".join(fields).encode("utf-8")).hexdigest()
 
 
-def mark_stale_neighbor_materials(sources, previous_materials, stale_materials):
-    """Mark carried neighbor snapshots and report whether the configuration changed."""
-    if previous_materials is None:
-        return False
-    fresh = current_runtime_sources(sources, previous_materials)
-    changed = fresh is not sources
-    if not changed and not stale_materials:
-        return False
-    for block in evidence_blocks(sources):
-        source_id = block["source_id"]
-        source = sources[source_id]
-        name = source["device"]
-        if (source["kind"] not in {"submitted_material", "screenshot_ocr"} or source.get("collected")
-                or previous_materials.get(name) != source["text"]):
+def _material_runtime_blocks(blocks):
+    ids = {}
+    for block in blocks:
+        if block["kind"] not in {"submitted_material", "screenshot_ocr"} or is_config_block(block):
             continue
-        if name in stale_materials:
-            source["stale_neighbor"] = True
-        elif source_id not in fresh:
-            command = " ".join(block["command"].lower().split())
-            text = "\n".join(block["lines"])
-            if (OSPF_NEIGHBOR_COMMAND.fullmatch(command) or parse_frr_neighbors(text, command=command) is not None
-                    or parse_neighbors(text)):
-                source["stale_neighbor"] = True
+        if len(block["lines"]) == 1 and prompt_info(block["lines"][0]):
+            continue
+        ids.setdefault(block["source_id"], set()).add(_block_digest(block))
+    return ids
+
+
+def _carried_runtime_blocks(sources, previous_materials):
+    if previous_materials is None:
+        return False, {}
+    previous = {}
+    revised = {}
+    for key, source in sources.items():
+        old_text = previous_materials.get(source["device"])
+        if source["kind"] in {"submitted_material", "screenshot_ocr"} and old_text is not None:
+            previous[key] = {**source, "lines": old_text.splitlines()}
+        if old_text != source["text"]:
+            revised[key] = {**source, "lines": source["text"].splitlines()}
+    old_configs = {(block["source_id"], _block_digest(block))
+                   for block in evidence_blocks({key: previous[key] for key in revised if key in previous})
+                   if is_config_block(block)}
+    revised_configs = [block for block in evidence_blocks(revised) if is_config_block(block)]
+    changed = any((block["source_id"], _block_digest(block)) not in old_configs for block in revised_configs)
+    if not changed:
+        return False, {}
+    # A replacement output file is a new capture. A mixed terminal transcript
+    # can be edited or extended while still containing its old output sections.
+    mixed = {block["source_id"] for block in revised_configs}
+    carried = {key: source for key, source in previous.items() if key not in revised or key in mixed}
+    return True, _material_runtime_blocks(evidence_blocks(carried))
+
+
+def mark_stale_runtime_materials(sources, previous_materials, stale_blocks, legacy_materials=()):
+    """Record carried terminal sections by content so new output in a mixed file remains usable."""
+    changed, carried = _carried_runtime_blocks(sources, previous_materials)
+    if not changed and not stale_blocks and not legacy_materials:
+        return False
+    blocks = evidence_blocks(sources)
+    mixed = {block["source_id"] for block in blocks if is_config_block(block)}
+    for source_id, ids in _material_runtime_blocks(blocks).items():
+        source = sources[source_id]
+        if source.get("collected"):
+            continue
+        name = source["device"]
+        old_text = (previous_materials or {}).get(name)
+        if previous_materials is not None and old_text != source["text"] and source_id not in mixed:
+            continue
+        saved = ids if name in legacy_materials and old_text == source["text"] else set(stale_blocks.get(name, ()))
+        stale = ids & (saved | carried.get(source_id, set()))
+        if stale:
+            source["stale_runtime_blocks"] = sorted(stale)
     return changed
 
+
+def runtime_evidence_blocks(sources, previous_materials=None, *, include_history=False):
+    """Keep operational checks on the current configuration and prefer new captures."""
+    _, carried = _carried_runtime_blocks(sources, previous_materials)
+    blocks = []
+    for block in evidence_blocks(sources, include_history=include_history):
+        source_id = block["source_id"]
+        source = sources[source_id]
+        if source.get("stale_runtime"):
+            continue
+        stale = carried.get(source_id, set()) | set(source.get("stale_runtime_blocks", ()))
+        if not source.get("collected") and stale and _block_digest(block) in stale:
+            continue
+        blocks.append(block)
+    blocks.sort(key=lambda block: (block["source_id"] == "message:current",
+                                   block["kind"] == "submitted_command_output"))
+    return blocks
 
 def citation(block, number):
     return {"source_id": block["source_id"], "device": block["material"],
@@ -227,9 +273,9 @@ def _ping_observations(blocks):
     return active, reported, superseded
 
 
-def submitted_pings(sources):
+def submitted_pings(sources, previous_materials=None, *, include_history=False):
     """Return current, reported and superseded Ping results with their evidence."""
-    return _ping_observations(evidence_blocks(sources))
+    return _ping_observations(runtime_evidence_blocks(sources, previous_materials, include_history=include_history))
 
 
 def check_goals(criteria, sources, *, include_history=False, previous_materials=None):
@@ -244,9 +290,8 @@ def check_goals(criteria, sources, *, include_history=False, previous_materials=
             goal = {**goal, "instruction": {**ref, "source_id": source["source_id"]}}
         rebound.append(goal)
     criteria = rebound
-    neighbor_sources = (current_runtime_sources(sources, previous_materials)
-                        if any(goal["kind"] == "ospf_neighbor" for goal in criteria) else sources)
     blocks = evidence_blocks(sources, include_history=include_history)
+    runtime = runtime_evidence_blocks(sources, previous_materials, include_history=include_history)
     explicit = explicit_area_goals(sources)
     area_lines = {(g["instruction"]["source_id"], g["instruction"]["line"]) for g in explicit}
     area_keys = {(g["device"].casefold(), interface_id(g["target"]), g["expected"]) for g in explicit}
@@ -254,23 +299,18 @@ def check_goals(criteria, sources, *, include_history=False, previous_materials=
         (g["kind"] == "ospf_interface_area" and (g["device"].casefold(), interface_id(g["target"]), area_id(g["expected"].strip())) in area_keys)
         or (g["kind"] == "config_contains" and g["target"].strip().lower().startswith("interface ")
             and (g["instruction"]["source_id"], g["instruction"]["line"]) in area_lines))] + explicit
-    pings = _ping_observations(blocks)[0] if any(goal["kind"] == "reachability" for goal in active) else []
+    pings = _ping_observations(runtime)[0] if any(goal["kind"] == "reachability" for goal in active) else []
     checks = []
     for goal in active:
         matching = [block for block in blocks if not goal["device"] or block["device"].casefold() == goal["device"].casefold()]
         if goal["kind"] == "reachability":
             status, detail, evidence = _ping(goal, pings)
         elif goal["kind"] == "route_protocol":
-            status, detail, evidence = _route(goal, matching)
+            status, detail, evidence = _route(goal, runtime)
         elif goal["kind"] == "ospf_interface_area":
             status, detail, evidence = _ospf_interface_area(goal, matching)
         elif goal["kind"] == "ospf_neighbor":
-            current = [block for block in matching if block["source_id"] in neighbor_sources
-                       and not neighbor_sources[block["source_id"]].get("stale_neighbor")]
-            # A new bound capture takes precedence over historical chat, and a
-            # capture pasted in this request is the most recent observation.
-            current.sort(key=lambda block: (block["source_id"] == "message:current",
-                                            block["kind"] == "submitted_command_output"))
+            current = [block for block in runtime if block["device"].casefold() == goal["device"].casefold()]
             status, detail, evidence = _ospf_neighbor(goal, current)
         else:
             status, detail, evidence = _config(goal, matching)
@@ -316,6 +356,60 @@ def _ping(goal, pings):
     return ("passed" if passed else "failed"), f"到{goal['target']}的Ping{'全部通过' if passed else '仍有丢包'}。", evidence
 
 
+def route_table_observation(block):
+    """Read one forwarding table and identify the evidence needed to prove absence."""
+    command = " ".join(block["command"].lower().split())
+    linux_command = bool(LINUX_ROUTE_COMMAND.fullmatch(command))
+    if re.match(r"ip(?: -\d)? route\b", command) and not linux_command:
+        return None  # Filtered, non-main and route-changing commands are not a main-table observation.
+    if re.fullmatch(r"(?:display ip routing-table|show ip route)\s+(?!\d)[a-z].*", command):
+        return None  # A protocol/VRF-filtered output cannot establish the forwarding choice.
+    text = "\n".join(block["lines"])
+    frr = FRR_ROUTE_LEGEND.search(text)
+    vrp = re.search(r"Destination/Mask\s+Proto", text)
+    public_table = [(i, match[1].casefold()) for i, line in enumerate(block["lines"], 1)
+                    if (match := VRP_TABLE_SCOPE.fullmatch(line))]
+    if vrp and public_table and (len(public_table) != 1 or public_table[0][1] not in {"public", "_public_"}):
+        return None  # A named VPN table cannot establish the public forwarding choice.
+    # A promptless FRRouting neighbor table also starts its data rows with IPs.
+    linux = not frr and not vrp and (linux_command or not command
+            and not any(FRR_NEIGHBOR_HEADER.fullmatch(line) for line in block["lines"])
+            and any(LINUX_ROUTE_ROW.fullmatch(line) for line in block["lines"]))
+    if frr:
+        header = next(i for i, line in enumerate(block["lines"], 1) if FRR_ROUTE_LEGEND.search(line))
+    elif vrp:
+        header = next(i for i, line in enumerate(block["lines"], 1) if "Destination/Mask" in line)
+    elif linux:
+        header = next((i for i, line in enumerate(block["lines"], 1) if LINUX_ROUTE_ROW.fullmatch(line)), 1)
+    elif command in {"display ip routing-table", "show ip route"}:
+        # A new unsupported capture supersedes an earlier table.
+        return {"rows": None, "header": 1, "complete_lines": (), "linux": False}
+    else:
+        return None
+    try:
+        if vrp and not frr:
+            all_rows = parse_routes(text)
+            rows = parse_routes(text, installed_only=True) if all_rows is not None else None
+        else:
+            all_rows = None
+            rows = parse_frr_routes(text) if frr else parse_linux_routes(text)
+    except ValueError:
+        rows = all_rows = None
+    counts = [(i, int(match[1]), int(match[2])) for i, line in enumerate(block["lines"], 1)
+              if (match := VRP_TABLE_COUNTS.fullmatch(line))] if vrp and not frr else []
+    complete = (command == "display ip routing-table" and len(public_table) == 1 and len(counts) == 1
+                and all_rows is not None and not OUTPUT_EXCERPT.search(text) and not OUTPUT_EXCERPT.search(block["material"])
+                and counts[0][1:] == (len({row["network"] for row in all_rows}), len(all_rows)))
+    complete_linux = (linux and linux_command and block["complete"] and bool(rows)
+                      and not OUTPUT_EXCERPT.search(text) and not OUTPUT_EXCERPT.search(block["material"]))
+    complete_lines = ()
+    if complete_linux:
+        complete_lines = tuple(sorted({rows[0]["line"], rows[-1]["line"]}))
+    elif complete:
+        complete_lines = tuple(sorted({1, header, public_table[0][0], counts[0][0]}))
+    return {"rows": rows, "header": header, "complete_lines": complete_lines, "linux": linux}
+
+
 def check_route_selection(device, target, blocks):
     network = ipaddress.IPv4Network(target, strict=False) if "/" in target else None
     address = ipaddress.IPv4Address(target) if network is None else None
@@ -327,61 +421,20 @@ def check_route_selection(device, target, blocks):
     for block in reversed(blocks):
         if block["device"].casefold() != device.casefold():
             continue
-        command = " ".join(block["command"].lower().split())
-        linux_command = bool(LINUX_ROUTE_COMMAND.fullmatch(command))
-        if re.match(r"ip(?: -\d)? route\b", command) and not linux_command:
-            continue  # Filtered, non-main and route-changing commands are not a main-table observation.
-        if re.fullmatch(r"(?:display ip routing-table|show ip route)\s+(?!\d)[a-z].*", command):
-            continue  # A protocol/VRF-filtered output cannot establish the forwarding choice.
-        text = "\n".join(block["lines"])
-        frr = FRR_ROUTE_LEGEND.search(text)
-        vrp = re.search(r"Destination/Mask\s+Proto", text)
-        public_table = [(i, match[1].casefold()) for i, line in enumerate(block["lines"], 1)
-                        if (match := VRP_TABLE_SCOPE.fullmatch(line))]
-        if vrp and public_table and (len(public_table) != 1 or public_table[0][1] not in {"public", "_public_"}):
-            continue  # A named VPN table cannot establish the public forwarding choice.
-        # A promptless FRRouting neighbor table also starts its data rows with IPs.
-        linux = not frr and not vrp and (linux_command or not command
-                and not any(FRR_NEIGHBOR_HEADER.fullmatch(line) for line in block["lines"])
-                and any(LINUX_ROUTE_ROW.fullmatch(line) for line in block["lines"]))
-        if frr:
-            header = next(i for i, line in enumerate(block["lines"], 1) if FRR_ROUTE_LEGEND.search(line))
-        elif vrp:
-            header = next(i for i, line in enumerate(block["lines"], 1) if "Destination/Mask" in line)
-        elif linux:
-            header = next((i for i, line in enumerate(block["lines"], 1) if LINUX_ROUTE_ROW.fullmatch(line)), 1)
-        else:
-            if command in {"display ip routing-table", "show ip route"}:
-                result["evidence"] = [citation(block, 1)]
-                break  # Never fall back to an older table after a new unsupported capture.
+        table = route_table_observation(block)
+        if table is None:
             continue
-        try:
-            if vrp and not frr:
-                all_rows = parse_routes(text)
-                rows = parse_routes(text, installed_only=True) if all_rows is not None else None
-            else:
-                all_rows = None
-                rows = parse_frr_routes(text) if frr else parse_linux_routes(text)
-        except ValueError:
-            rows = all_rows = None
-        counts = [(i, int(match[1]), int(match[2])) for i, line in enumerate(block["lines"], 1)
-                  if (match := VRP_TABLE_COUNTS.fullmatch(line))] if vrp and not frr else []
-        complete = (command == "display ip routing-table" and len(public_table) == 1 and len(counts) == 1
-                    and all_rows is not None and not OUTPUT_EXCERPT.search(text) and not OUTPUT_EXCERPT.search(block["material"])
-                    and counts[0][1:] == (len({row["network"] for row in all_rows}), len(all_rows)))
-        complete_linux = (linux and linux_command and block["complete"] and bool(rows)
-                          and not OUTPUT_EXCERPT.search(text) and not OUTPUT_EXCERPT.search(block["material"]))
-        chosen = select_route_records(rows, network if network is not None else address, lowest_metric=linux)
+        rows = table["rows"]
+        chosen = select_route_records(rows, network if network is not None else address, lowest_metric=table["linux"])
         if not chosen:
-            result["evidence"] = [citation(block, header)]
-            if complete or complete_linux:
+            result["evidence"] = [citation(block, table["header"])]
+            if table["complete_lines"]:
                 subject = f"没有匹配精确网段 {target} 的已安装路由" if network else f"没有可用于转发到 {target} 的已安装路由，包括默认路由"
-                indices = {rows[0]["line"], rows[-1]["line"]} if complete_linux else {1, header, public_table[0][0], counts[0][0]}
-                table_name = "完整 Linux IPv4 主路由表" if complete_linux else "完整公用 IPv4 路由表"
+                table_name = "完整 Linux IPv4 主路由表" if table["linux"] else "完整公用 IPv4 路由表"
                 return {**result, "status": "no_match", "request": None,
-                        "evidence": [citation(block, i) for i in sorted(indices)],
+                        "evidence": [citation(block, i) for i in table["complete_lines"]],
                         "detail": f"{device} 当前{table_name}中，{subject}。"}
-            if linux and rows:
+            if table["linux"] and rows:
                 result["detail"] = f"{device} 已提交的 Linux 主路由表文本未列出到 {target} 的匹配项。请提供完整主表确认。"
             break
         down = [row for row in chosen if row.get("link_down")]
@@ -481,8 +534,8 @@ def complete_config(block):
     return last == "return" or last == "end" and any(re.match(r"\s*frr version\s+", line, re.I) for line in block["lines"])
 
 
-def pending_ospf_loopback_evidence(sources, assessment):
-    """Separate observed loss from a missing OSPF stanza in an explicit device excerpt."""
+def _missing_ospf_endpoint_evidence(sources, assessment):
+    """Find a failed Ping whose destination interface only has a configuration excerpt."""
     pings, _, _ = submitted_pings(sources)
     failed_pings = [row for row in pings if not row["passed"]]
     if len(failed_pings) != 1 or len(pings) != 1:
@@ -497,12 +550,13 @@ def pending_ospf_loopback_evidence(sources, assessment):
     if not goal_source:
         return None
     blocks = evidence_blocks(sources)
+    runtime = runtime_evidence_blocks(sources)
     for check in assessment.get("checks", []):
         if check["status"] != "failed" or check["kind"] == "reachability":
             continue
         if (check["kind"] != "route_protocol" or check["device"].casefold() != failed_pings[0]["test_device"].casefold()
                 or ipaddress.IPv4Address(target) not in ipaddress.IPv4Network(check["target"], strict=False)
-                or check_route_selection(check["device"], check["target"], blocks)["status"] != "no_match"):
+                or check_route_selection(check["device"], check["target"], runtime)["status"] != "no_match"):
             return None
     latest = {block["device"].casefold(): block for block in blocks if is_config_block(block)}
     owners = []
@@ -520,19 +574,53 @@ def pending_ospf_loopback_evidence(sources, assessment):
             or ospf_bindings(device, port) or complete_config(block)
             or not any(PARTIAL_CONFIG.search(value) for value in (block["material"], "\n".join(block["lines"])))):
         return None
-    for output in blocks:
+    for output in runtime:
         if output["device"].casefold() != device.name.casefold() or not re.match(r"\s*display ospf(?:\s+\d+)?\s+interface\b", output["command"], re.I):
             continue
         if any(re.search(r"(?<![\w./-])" + re.escape(port.name) + r"(?![\w./-])", line, re.I)
                or re.search(r"(?<![\d.])" + re.escape(target) + r"(?![\d.])", line)
                for line in output["lines"] if not prompt_info(line)):
             return None  # Let the normal workflow interpret the newly supplied operational evidence.
-    fact = f"{failed_pings[0]['test_device']} 到 {target} 的 Ping 发 {failed_pings[0]['sent']} 收 {failed_pings[0]['received']}，连通性未达标。"
+    return failed_pings[0], device, port
+
+
+def pending_ospf_loopback_evidence(sources, assessment):
+    """Separate observed loss from a missing OSPF stanza in an explicit device excerpt."""
+    missing = _missing_ospf_endpoint_evidence(sources, assessment)
+    if not missing:
+        return None
+    ping, device, port = missing
+    target = ping["target"]
+    fact = f"{ping['test_device']} 到 {target} 的 Ping 发 {ping['sent']} 收 {ping['received']}，连通性未达标。"
     detail = (f"{device.name} 只提供了配置摘录，无法判断 {port.name} 是否已加入 OSPF。"
               f"请补 {device.name} 的完整 OSPF 配置，或该接口的 display ospf interface 输出，再确定改法。")
     return {"summary": fact, "reply": fact + detail, "steps": [], "hypotheses": [], "outcome": "investigating",
             "evidence_requests": [{"device": device.name, "information": f"完整 OSPF 配置，或 {port.name} 的 display ospf interface 输出",
                                    "why": f"确认 {target} 所在接口是否已加入 OSPF"}]}
+
+
+def ospf_loopback_followup(sources, assessment):
+    """Continue a reported direct-only routing table check from the submitted Ping and config."""
+    lines = sources.get("message:current", {}).get("lines", [])
+    if len(lines) != 1:
+        return None
+    missing = _missing_ospf_endpoint_evidence(sources, assessment)
+    if not missing:
+        return None
+    ping, device, port = missing
+    source = ping["test_device"]
+    report = re.escape(source) + r"\s*(?:的\s*)?(?:完整\s*)?路由表\s*(?:里|中)?\s*(?:只|仅)(?:有|显示|包含)\s*直连路由\s*[。.!！]?"
+    if not re.fullmatch(report, lines[0].strip(), re.I):
+        return None
+    evidence = [{"source_id": "message:current", "line": 1}]
+    evidence.extend({"source_id": row["source_id"], "line": row["line"]} for row in ping["evidence"][:3])
+    return {"stage": "observe", "current_step": f"核对 {device.name} 的 {port.name} 是否参与 OSPF",
+            "explanation": (f"你报告 {source} 的路由表只有直连路由。已提交的 Ping 原文显示到 {ping['target']} "
+                            f"发 {ping['sent']} 收 {ping['received']}。目标接口目前只有配置摘录，先查它的 OSPF 状态。"),
+            "action": f"在 {device.name} 执行 display ospf interface。",
+            "expected_observation": f"查看输出中有没有 {port.name}，如果有，记录它所属的 Area。",
+            "question": f"请发回 {port.name} 对应的输出。若没看到该接口，可以贴出完整输出。",
+            "evidence": evidence}
 
 
 def _config(goal, blocks):

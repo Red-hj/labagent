@@ -19,8 +19,8 @@ from .experiment_state import experiment_context, summarize_experiment
 from .progress import emit_progress, ToolProgress
 from .experiment_goals import (GOAL_TOOL, ROUTE_TOOL, area_instruction_supports_goal, validate_goal_fields,
                                check_goals, check_route_selection, checked_frr_area_repair, complete_config, evidence_blocks,
-                               explicit_area_goals, is_config_block, mark_stale_neighbor_materials, neighbor_instruction_supports_goal,
-                               pending_ospf_loopback_evidence, submitted_pings)
+                               explicit_area_goals, is_config_block, mark_stale_runtime_materials, neighbor_instruction_supports_goal,
+                               ospf_loopback_followup, pending_ospf_loopback_evidence, runtime_evidence_blocks, submitted_pings)
 from .diagnostic_planner import PLAN_TOOL, validate_plan
 from .operation_history import HISTORY_TOOL, inspect_history, model_history
 from .repair_lab import REPAIR_TOOL, compare_run, discover_runs
@@ -33,7 +33,7 @@ from .tool_registry import ToolRegistry
 from .connectivity import address_literal, ground_ping_text, host_literals
 from .investigation_context import (SENSITIVE, safe_line, safe_text, safe_value, exact_keys, short_text,
                                     validate_open, source_bundle, manifest, submitted_host_addresses,
-                                    mark_stale_neighbor_messages, prepare_investigation, observed_device_commands)
+                                    mark_stale_runtime_messages, prepare_investigation, observed_device_commands)
 from .investigation_verification import (ground_investigation_targets, checked_citation, validate_submission,
                                          covered_current_route_request, assess_goals, finalize_submission,
                                          merge_investigation_state, verify_excerpt_claims,
@@ -115,7 +115,8 @@ def _check_route_selection(args, payload, sources, seen, *, previous_materials=N
     context = diagnostic_context if diagnostic_context is not None else {}
     exact_keys(args, ("device", "target"))
     device, target = short_text(args["device"], 120), short_text(args["target"], 64)
-    result = check_route_selection(device, target, evidence_blocks(sources, include_history=payload["configs"] == previous_materials))
+    blocks = runtime_evidence_blocks(sources, previous_materials, include_history=payload["configs"] == previous_materials)
+    result = check_route_selection(device, target, blocks)
     seen.update((ref["source_id"], ref["line"]) for ref in result["evidence"])
     context.setdefault("route_selection", {})[(device.casefold(), target)] = result
     return result, False
@@ -170,7 +171,8 @@ def _compare_repair_candidates(args, payload, sources, seen, *, previous_materia
 @tool_registry.register(PATH_TOOL, "正在沿接口、网关和路由解释通信路径")
 def _explain_network_path(args, payload, sources, seen, *, previous_materials=None, checked_pings=None, required_targets=None, diagnostic_context=None):
     exact_keys(args, ("source", "target"))
-    result = explain_path(build_map(sources), args["source"], args["target"])
+    network = build_map(sources, previous_materials=previous_materials, include_history=payload["configs"] == previous_materials)
+    result = explain_path(network, args["source"], args["target"])
     for step in result["steps"]:
         seen.update((ref["source_id"], ref["line"]) for ref in step["evidence"])
     return result, False
@@ -195,6 +197,8 @@ def _read_source(args, payload, sources, seen, *, previous_materials=None, check
         budget += len(text)
     result = {"source_id": source_id, "device": source["device"], "lines": rows,
               "range_complete": bool(rows) and rows[-1]["line"] == last}
+    if source.get("stale_runtime") or source.get("stale_runtime_blocks"):
+        result["runtime_evidence"] = "该材料含配置更新前的历史记录，请使用运行核对工具确认哪些输出当前有效。"
     if rows:
         coverage = []
         for block in evidence_blocks({source_id: source}, include_history=True):
@@ -238,7 +242,8 @@ def _compare_materials(args, payload, sources, seen, *, previous_materials=None,
 @tool_registry.register(CHECK_SUBMITTED_PINGS_TOOL, "正在核对Ping统计")
 def _check_submitted_pings(args, payload, sources, seen, *, previous_materials=None, checked_pings=None, required_targets=None, diagnostic_context=None):
     exact_keys(args, ())
-    observations, reported, superseded = submitted_pings(sources)
+    observations, reported, superseded = submitted_pings(
+        sources, previous_materials, include_history=payload["configs"] == previous_materials)
     for row in observations + reported + superseded:
         seen.update((row["source_id"], item["line"]) for item in row["evidence"])
     return {"source": "uploaded_text", "pings": observations[:100], "reported_pings": reported,
@@ -305,6 +310,71 @@ def execute_tool(name, args, payload, sources, seen, *, previous_materials=None,
     return tool_registry.execute(name, args, payload, sources, seen, previous_materials=previous_materials,
                                  checked_pings=checked_pings, required_targets=required_targets,
                                  diagnostic_context=diagnostic_context)
+
+
+def _apply_verified_learning(observation, assessment, sources, payload, previous_materials):
+    reachability = [check for check in assessment["checks"] if check["kind"] == "reachability"]
+    targets = list(dict.fromkeys(check["target"] for check in reachability))
+    refs = {(ref["source_id"], ref["line"]) for check in reachability for ref in check["evidence"]}
+    pings, _, _ = submitted_pings(sources, previous_materials, include_history=payload["configs"] == previous_materials)
+    verified = [row for row in pings if (row["source_id"], row["line"]) in refs]
+    observation.update(outcome="observations_passed", verification_targets=targets,
+                       verification={"source": "experiment_goal_checks", "targets": targets, "pings": verified})
+
+
+def _review_learning(args, active, assessment, sources, seen, payload, previous_materials):
+    observation = validate_step(args, active,
+                                lambda ref: checked_citation(ref, sources, seen, allow_line_reference=True),
+                                {"goal_assessment": assessment})
+    action = observation["learning"]["action"]
+    if ground_ping_text(action, submitted_host_addresses(payload, sources)) != action:
+        raise ValueError("先索要目标端点的实际IP，不用示例地址代替学生当前实验地址")
+    if assessment:
+        observation["goal_assessment"] = assessment
+    if observation["outcome"] == "observations_passed":
+        _apply_verified_learning(observation, assessment, sources, payload, previous_materials)
+    return observation
+
+
+def _same_goal_instructions(assessment, sources, previous_materials):
+    for goal in assessment["criteria"]:
+        ref = goal["instruction"]
+        source = sources.get(ref["source_id"])
+        if not source or not 0 < ref["line"] <= len(source["lines"]) or source["lines"][ref["line"] - 1] != ref["quote"]:
+            return False
+        if (ref["source_id"].startswith("config:") and previous_materials is not None
+                and previous_materials.get(source["device"]) != source["text"]):
+            return False  # An edited assignment may contain new criteria.
+    return bool(assessment["criteria"])
+
+
+def _verified_learning_retest(payload, sources, previous, previous_materials, *, goal_checks):
+    if not goal_checks or not payload.get("learning") or payload.get("interaction", {}).get("type") != "verify":
+        return None
+    criteria = (previous or {}).get("goal_assessment", {}).get("criteria")
+    if not criteria:
+        return None
+    active = learning_policy(payload)
+    seen = set()
+    assessment = assess_goals({"criteria": criteria}, sources, seen, payload, previous_materials)
+    if assessment.get("status") != "passed" or not _same_goal_instructions(assessment, sources, previous_materials):
+        return None
+    try:
+        check_cancelled()
+    except DiagnosisCancelled as error:
+        return {"status": "cancelled", "message": str(error), "tool_trace": [], "calls": []}
+    emit_progress("learning_review", "已核对当前输出与实验目标，正在整理验收结论。")
+    evidence = dict.fromkeys((ref["source_id"], ref["line"]) for check in assessment["checks"]
+                             for ref in check["evidence"][-1:])
+    step = {"stage": "completed", "current_step": "实验目标已全部通过",
+            "explanation": f"已逐项核对本次提交的材料，{len(assessment['checks'])} 项实验目标全部通过。",
+            "action": "可以导出实验报告。",
+            "expected_observation": "报告会记录各项目标、复测结果与对应原文。",
+            "question": "需要回顾哪一项的依据？",
+            "evidence": [{"source_id": key, "line": line} for key, line in list(evidence)[:4]]}
+    observation = _review_learning(step, active, assessment, sources, seen, payload, previous_materials)
+    return {"status": "ok", "model_status": "not_requested", "guidance_source": "experiment_evidence",
+            "investigation": observation, "evidence_tools_used": True, "tool_trace": [], "calls": []}
 
 
 def run_investigator(payload, sources, previous=None, completion=None, *, conversation=None, previous_materials=None, goal_checks=True, lab_tools=None):
@@ -468,14 +538,13 @@ def _run_investigator(payload, sources, previous=None, completion=None, *, conve
         nonlocal outcome, pending_learning, pending_item
         try:
             emit_progress("learning_review", "正在核对提示级别、原文依据和当前步骤…")
-            diagnostic_context["goal_assessment"] = assess_goals(diagnostic_context, sources, seen, payload, previous_materials)
-            observation = validate_step(pending_learning, active_learning,
-                                        lambda ref: checked_citation(ref, sources, seen, allow_line_reference=True),
-                                        diagnostic_context)
-            if ground_ping_text(observation["learning"]["action"], submitted_host_addresses(payload, sources)) != observation["learning"]["action"]:
-                raise ValueError("先索要目标端点的实际IP，不用示例地址代替学生当前实验地址")
-            if diagnostic_context["goal_assessment"]:
-                observation["goal_assessment"] = diagnostic_context["goal_assessment"]
+            assessment = assess_goals(diagnostic_context, sources, seen, payload, previous_materials)
+            observation = _review_learning(pending_learning, active_learning, assessment, sources, seen,
+                                           payload, previous_materials)
+            if (guided_followup and (previous or {}).get("outcome") == "observations_passed"
+                    and observation["outcome"] != "observations_passed" and assessment.get("status") == "passed"
+                    and _same_goal_instructions(assessment, sources, previous_materials)):
+                _apply_verified_learning(observation, assessment, sources, payload, previous_materials)
             trace[-1]["result"] = observation
             messages[-1]["content"] = json.dumps(observation, ensure_ascii=False)
             outcome = {"status": "ok", "investigation": observation, "evidence_tools_used": True, **info()}
@@ -497,6 +566,16 @@ def _run_investigator(payload, sources, previous=None, completion=None, *, conve
         workflow = run_tool_workflow(select_check, execute_check, review=review_learning_step if active_learning else None,
                                      limit=round_limit)
         check_cancelled()
+        if guided_followup and goal_checks and active_learning["level"] < 3:
+            model_status = outcome["status"] if outcome else "step_limit"
+            if model_status in {"step_limit", "no_evidence"}:
+                assessment = assess_goals(diagnostic_context, sources, seen, payload, previous_materials)
+                if guidance := ospf_loopback_followup(sources, assessment):
+                    seen.update((ref["source_id"], ref["line"]) for ref in guidance["evidence"])
+                    result = _review_learning(guidance, active_learning, assessment, sources, seen,
+                                              payload, previous_materials)
+                    outcome = {"status": "ok", "model_status": model_status, "guidance_source": "experiment_evidence",
+                               "investigation": result, **info()}
         if outcome is not None:
             outcome["tool_workflow"] = workflow
             if connected:
@@ -554,11 +633,12 @@ def investigate(payload, previous=None, completion=None, *, conversation=None, p
     started_at = datetime.now(timezone.utc).isoformat()
     sources, warnings = source_bundle(payload, conversation, previous_materials=previous_materials)
     previous_state = (previous or {}).get("experiment_state", {})
-    stale_neighbors = previous_state.get("stale_neighbor_materials", ())
-    evidence_after = previous_state.get("neighbor_evidence_after")
-    if mark_stale_neighbor_materials(sources, previous_materials, set(stale_neighbors)):
+    stale_blocks = previous_state.get("stale_runtime_blocks", {})
+    legacy_materials = set(previous_state.get("stale_neighbor_materials", ()))
+    evidence_after = previous_state.get("runtime_evidence_after", previous_state.get("neighbor_evidence_after"))
+    if mark_stale_runtime_materials(sources, previous_materials, stale_blocks, legacy_materials):
         evidence_after = started_at
-    mark_stale_neighbor_messages(sources, conversation, evidence_after)
+    mark_stale_runtime_messages(sources, conversation, evidence_after)
     comparisons = discover_runs(sources)
     valid_run_comparison = (bool(comparisons) and all(not item.get("error") for item in comparisons)
                             and all(source["kind"] in {"repair_run", "user_question", "user_message"} for source in sources.values()))
@@ -566,8 +646,10 @@ def investigate(payload, previous=None, completion=None, *, conversation=None, p
     if operations["event_count"]:
         emit_progress("timeline", f"已还原{operations['event_count']}步终端操作，正在核对关键时间点。")
     emit_progress("materials", f"已接收{len(payload['configs'])}份材料，正在结合本轮追问分析。")
-    model = run_investigator(payload, sources, previous, completion, conversation=conversation,
-                             previous_materials=previous_materials, goal_checks=goal_checks, lab_tools=lab_tools)
+    model = _verified_learning_retest(payload, sources, previous, previous_materials, goal_checks=goal_checks)
+    if model is None:
+        model = run_investigator(payload, sources, previous, completion, conversation=conversation,
+                                 previous_materials=previous_materials, goal_checks=goal_checks, lab_tools=lab_tools)
     analysis = model.pop("investigation", {})
     comparison_reply = (valid_run_comparison and not payload.get("learning")
                         and model.get("status") not in {"ok", "cancelled"})
@@ -596,11 +678,11 @@ def investigate(payload, previous=None, completion=None, *, conversation=None, p
         requests = ["请启用可用模型或补充当前材料后继续开放排查。"]
     if model.get("status") == "ok":
         model["text"] = analysis["summary"]
-    if analysis or previous_state or evidence_after or any(source.get("stale_neighbor") for source in sources.values()):
+    if analysis or previous_state or evidence_after:
         state = summarize_experiment(previous, payload, sources, analysis, previous_materials,
                                      succeeded=model.get("status") == "ok" or bool(comparison_reply))
         if evidence_after:
-            state["neighbor_evidence_after"] = evidence_after
+            state["runtime_evidence_after"] = evidence_after
         analysis["experiment_state"] = state
     interaction_checks = {item["tool"]: item["result"] for item in model["tool_trace"] if item["status"] == "ok" and item["tool"] in ("compare_materials", "check_submitted_pings")}
     route_lookups = {(item["result"]["device"].casefold(), item["result"]["target"]): item["result"] for item in model["tool_trace"]

@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from labagent.mcp_client import StdioMCPClient, LabMCPTools, MCPError
 from labagent.learning import grant_solution, solution_allowed, policy, validate_step
@@ -153,6 +153,38 @@ class MCPLearningTests(unittest.TestCase):
         result = investigate(payload, completion=lambda _: next(replies))
         self.assertEqual([item["status"] for item in result["llm"]["tool_trace"]], ["rejected", "ok"])
         self.assertEqual(result["investigation"]["learning"]["evidence"][0]["quote"], report)
+
+    def test_ospf_followup_can_continue_after_model_submissions_fail(self):
+        stages = json.loads((ROOT / "data/examples/ospf_goals.json").read_text(encoding="utf-8"))["stages"]
+        report = "R1 完整路由表里只有直连路由"
+        payload = {"configs": stages[0]["materials"], "question": "按实验说明排查 R1 到 10.3.3.3 的访问",
+                   "use_llm": True, "learning": {"level": 1}, "interaction": {"type": "ask", "message": report}}
+
+        def rejected_submission(_):
+            return call("submit_learning_step", step(stage="completed"))
+
+        completion = Mock(side_effect=rejected_submission)
+        result = investigate(deepcopy(payload), completion=completion)
+        self.assertEqual(completion.call_count, 6)
+        self.assertEqual(result["llm"]["status"], "ok")
+        self.assertEqual(result["llm"]["model_status"], "step_limit")
+        self.assertEqual(result["llm"]["guidance_source"], "experiment_evidence")
+        self.assertEqual(result["status"], "needs_information")
+        learning = result["investigation"]["learning"]
+        self.assertEqual(learning["action"], "在 R3 执行 display ospf interface。")
+        self.assertIn("LoopBack0", learning["expected_observation"])
+        self.assertIn("你报告", learning["explanation"])
+        self.assertEqual(learning["evidence"][0]["source_id"], "message:current")
+        self.assertEqual(learning["evidence"][0]["quote"], report)
+        self.assertTrue(any(ref["device"] == "R1-运行.log" for ref in learning["evidence"][1:]))
+
+        for materials, text in ((stages[2]["materials"], report),
+                                (stages[0]["materials"], "R1 的路由表里可能有直连路由吗？"),
+                                (stages[0]["materials"], report.replace("R1", "R2"))):
+            with self.subTest(text=text, repaired=materials == stages[2]["materials"]):
+                request = {**payload, "configs": materials, "interaction": {"type": "ask", "message": text}}
+                result = investigate(deepcopy(request), completion=rejected_submission)
+                self.assertEqual(result["llm"]["status"], "step_limit")
 
     def test_level_one_rejects_direct_repair_and_plain_diagnosis_submission(self):
         payload = {"configs": {}, "question": "直接给我答案", "use_llm": True, "learning": {"level": 1}}
