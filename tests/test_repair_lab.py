@@ -1,4 +1,5 @@
 from copy import deepcopy
+from datetime import datetime, timedelta
 import unittest
 
 from labagent.repair_lab import RUN_KIND, compare_run, evaluate_phase, route_to
@@ -108,10 +109,22 @@ class RepairLabTests(unittest.TestCase):
         result = compare_run(run)
         fault, partial, restored = result['phases']
         self.assertEqual([phase['passed_count'] for phase in (fault, partial, restored)], [0, 2, 8])
+        self.assertEqual(result['phase_mode'], 'sequence')
         self.assertEqual({row['id'] for row in partial['checks'] if row['passed']}, {'R1-direct-ping', 'R2_transit_admin'})
+        self.assertEqual(set(partial['goal_changes']['gained']), {'R1-direct-ping', 'R2_transit_admin'})
+        self.assertEqual(restored['goal_changes']['lost'], [])
+        self.assertEqual(len(restored['goal_changes']['gained']), 6)
         self.assertEqual(partial['status'], 'incomplete')
         self.assertEqual(result['recommended'], 'restore')
-        self.assertIn('ip link set dev transit up', restored['commands']['R2'])
+        self.assertIn('ip link set dev transit up', partial['commands']['R2'])
+        self.assertNotIn('ip link set dev transit up', restored['commands']['R2'])
+        invalid_order = deepcopy(run)
+        invalid_order['phases'][2]['captured_at'] = invalid_order['phases'][1]['captured_at']
+        with self.assertRaisesRegex(ValueError, '带时区的采集时间'):
+            compare_run(invalid_order)
+        baseline_only = compare_run({**run, 'phases': run['phases'][:1]})
+        self.assertEqual(len(baseline_only['phases']), 1)
+        self.assertIsNone(baseline_only['recommended'])
 
         temp_root = root / 'runtime/tests'
         temp_root.mkdir(parents=True, exist_ok=True)
@@ -145,12 +158,17 @@ class RepairLabTests(unittest.TestCase):
             report = generate_report(service.store.history(first['session_id']))
             self.assertIn('2/8', report)
             self.assertIn('8/8', report)
+            self.assertIn('复测进度 0/8 → 2/8 → 8/8', report)
             self.assertIn('FRRouting 10.2.2', report)
 
             updated = deepcopy(run)
-            updated['phases'][-1]['observations']['R1']['kernel_route_output'] += (
+            regressed = deepcopy(run['phases'][-1])
+            later = datetime.fromisoformat(regressed['captured_at']) + timedelta(seconds=1)
+            regressed.update(id='regressed', title='补采主路由表', captured_at=later.isoformat(), commands={})
+            regressed['observations']['R1']['kernel_route_output'] += (
                 '\n192.168.20.0/24 via 10.12.0.2 dev transit proto static metric 10\n'
             )
+            updated['phases'].append(regressed)
             third = service.invoke({
                 'session_id': first['session_id'], 'materials': {name: json.dumps(updated, ensure_ascii=False)},
                 'action': 'verify', 'message': '本轮补交的 R1 主路由表显示静态路由，请重新核对。',
@@ -158,10 +176,14 @@ class RepairLabTests(unittest.TestCase):
             self.assertEqual(third['session_id'], first['session_id'])
             self.assertIn('7/8', third['reply'])
             self.assertIn('Linux 主路由表：static', third['reply'])
-            self.assertIn('尚未满足全部实验目标', third['reply'])
-            self.assertIsNone(third['result']['repair_comparisons'][0]['recommended'])
+            self.assertIn('最新复测尚未满足全部实验目标', third['reply'])
+            comparison = third['result']['repair_comparisons'][0]
+            self.assertEqual([step['passed_count'] for step in comparison['phases']], [0, 2, 8, 7])
+            self.assertEqual(comparison['phases'][-1]['goal_changes'], {'gained': [], 'lost': ['route_R1']})
+            self.assertIsNone(comparison['recommended'])
             latest_report = generate_report(service.store.history(first['session_id']))
             self.assertIn('Linux 主路由表：static', latest_report)
+            self.assertIn('回退至未达标 R1 学到远端 OSPF 路由', latest_report)
             self.assertNotIn('满足全部实验目标的方案：', latest_report)
 
     def test_route_goal_checks_kernel_prefix_metric_and_complete_output(self):
