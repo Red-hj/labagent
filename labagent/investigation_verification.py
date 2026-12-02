@@ -4,7 +4,8 @@ import re
 
 from .investigation_context import exact_keys, short_text, safe_text, submitted_host_addresses
 from .session_state import RESOLVED_OUTCOMES, experiment_goal
-from .experiment_goals import check_goals, explicit_area_goals, evidence_blocks, check_route_selection, is_config_block, complete_config
+from .experiment_goals import (check_goals, check_route_selection, complete_config, evidence_blocks,
+                               explicit_area_goals, is_config_block, runtime_evidence_blocks)
 from .connectivity import address_literal, ground_ping_text
 from .parser import parse_config, interface_id
 from .operation_history import prompt_info
@@ -252,10 +253,11 @@ def finalize_submission(result, context, assessment, sources, payload, previous_
         result["evidence_requests"] = requests[:6]
     if not pending_config and result["outcome"] in {"investigating", "ready_for_retest"}:
         missing_routes = [lookup for lookup in route_selection if lookup["status"] in {"no_match", "observed"}]
-        for check in assessment.get("checks", []):
-            if check["kind"] == "route_protocol":
-                lookup = check_route_selection(check["device"], check["target"],
-                                               evidence_blocks(sources, include_history=payload["configs"] == previous_materials))
+        route_goals = [check for check in assessment.get("checks", []) if check["kind"] == "route_protocol"]
+        if route_goals:
+            runtime = runtime_evidence_blocks(sources, previous_materials, include_history=payload["configs"] == previous_materials)
+            for check in route_goals:
+                lookup = check_route_selection(check["device"], check["target"], runtime)
                 if lookup["status"] in {"no_match", "observed"}:
                     missing_routes.append(lookup)
         result["evidence_requests"] = [request for request in result["evidence_requests"]
@@ -290,6 +292,7 @@ def _uncertain(text):
 def verify_excerpt_claims(result, sources, seen):
     """Missing commands in an unread/partial snapshot cannot establish an absence."""
     blocks = evidence_blocks(sources)
+    runtime = runtime_evidence_blocks(sources)
     latest = {block["device"].casefold(): block for block in blocks if is_config_block(block)}
     missing = re.compile(r"漏配|未(?:配置|宣告|启用|加入)|没有.{0,12}(?:配置|宣告|加入)|缺少.{0,12}(?:配置|network|OSPF)|未[将把].{0,60}加入", re.I)
     all_devices = [block["device"] for block in latest.values()]
@@ -313,7 +316,7 @@ def verify_excerpt_claims(result, sources, seen):
                     if (not cited and len(all_devices) != 1) or _scoped_elsewhere(clause, block["device"], all_devices):
                         continue
                 # A matching operational interface read can establish membership independently.
-                operational = [row for row in blocks if row["device"].casefold() == block["device"].casefold()
+                operational = [row for row in runtime if row["device"].casefold() == block["device"].casefold()
                                and re.match(r"\s*display ospf(?:\s+\d+)?\s+interface\b", row["command"], re.I)]
                 targets = re.findall(r"(?:LoopBack|GigabitEthernet|GE|Ethernet)\s*[\d/]+|\d+(?:\.\d+){3}", clause, re.I)
                 if targets and any(any(re.search(r"(?<![\w./])" + re.escape(interface_id(target)) + r"(?![\w./])",

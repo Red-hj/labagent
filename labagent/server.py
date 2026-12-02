@@ -527,9 +527,13 @@ class Handler(BaseHTTPRequestHandler):
                 from .investigation import safe_text
                 command_slug = re.sub(r"[^\w-]+", "_", observed["command"])[:35]
                 name = ("MCP-" + observed["device"] + "-" + tool + "-" + command_slug + ".log")[:120]
-                text = "设备：" + observed["device"] + "\n命令：" + observed["command"] + "\n" + safe_text(observed["text"])
+                observed_at = datetime.now(timezone.utc).isoformat()
+                text = (
+                    f'设备：{observed["device"]}\n命令：{observed["command"]}\n采集时间：{observed_at}\n'
+                    + safe_text(observed["text"])
+                )
                 return self.reply({"materials": {name: text}, "source": "mcp_device_observation",
-                    "observed_at": datetime.now(timezone.utc).isoformat()})
+                    "observed_at": observed_at})
             if path in ("/api/memories", "/api/account/memory"):
                 if not user:
                     raise SignInError("请先登录个人账号")

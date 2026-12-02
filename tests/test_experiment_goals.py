@@ -572,6 +572,89 @@ class ExperimentGoalTests(unittest.TestCase):
         self.assertIn("STATIC", static["checks"][1]["detail"])
         self.assertEqual(checked(2)["status"], "passed")
 
+    def test_config_change_requires_fresh_ping_and_route_after_followup(self):
+        before = payload(2)
+        old_log = before["configs"]["R1-运行.log"]
+        after = deepcopy(before)
+        after["use_llm"] = False
+        after["configs"]["R1.cfg"] = after["configs"]["R1.cfg"].replace(
+            "router-id 1.1.1.1", "router-id 1.1.1.11")
+        self.assertNotEqual(before["configs"]["R1.cfg"], after["configs"]["R1.cfg"])
+
+        sources, _ = source_bundle(after)
+        direct = check_goals(goals(), sources, previous_materials=before["configs"])
+        self.assertEqual([check["status"] for check in direct["checks"]],
+                         ["needs_evidence", "needs_evidence", "passed"])
+        route, _ = execute_tool("check_route_selection", {"device": "R1", "target": "10.3.3.3"},
+                                after, sources, set(), previous_materials=before["configs"])
+        pings, _ = execute_tool("check_submitted_pings", {}, after, sources, set(),
+                                previous_materials=before["configs"])
+        self.assertEqual(route["status"], "needs_evidence")
+        self.assertEqual(pings["pings"], [])
+
+        previous = {"goal_assessment": checked(2)}
+        baseline = before["configs"]
+        history = [{"intent": "verify", "user": old_log, "created_at": "2000-01-01T00:00:00+00:00"}]
+        for message, status, source_id in (
+            ("配置已更新，接下来需要做什么？", "needs_evidence", None),
+            ("再核对一下实验目标。", "needs_evidence", None),
+            (old_log, "passed", "message:current"),
+            ("这个结果可以写进报告吗？", "passed", "message:4"),
+        ):
+            with self.subTest(message=message):
+                current = {**after, "interaction": {"type": "verify", "message": message}}
+                result = investigate(current, previous, conversation=history, previous_materials=baseline)
+                previous, baseline = result["investigation"], current["configs"]
+                checks = previous["goal_assessment"]["checks"]
+                self.assertEqual([check["status"] for check in checks], [status, status, "passed"])
+                for check in checks[:2]:
+                    self.assertEqual({ref["source_id"] for ref in check["evidence"]},
+                                     {source_id} if source_id else set())
+                    for ref in check["evidence"]:
+                        self.assertEqual(ref["quote"], old_log.splitlines()[ref["line"] - 1])
+                history.append({"intent": "verify", "user": message, "created_at": result["created_at"]})
+
+    def test_new_output_in_a_combined_terminal_log_does_not_expire_other_captures(self):
+        before = payload(2)
+        name = "R2-terminal.log"
+        before["configs"][name] = ("<R2>display current-configuration\nsysname R2\nreturn\n"
+                                   "<R2>display ospf peer\nTotal number of peer(s): 0")
+        current = deepcopy(before)
+        current["configs"][name] = current["configs"][name].replace("peer(s): 0", "peer(s): 1")
+        sources, _ = source_bundle(current)
+        checks = check_goals(goals(), sources, previous_materials=before["configs"])["checks"]
+        self.assertEqual([check["status"] for check in checks], ["passed", "passed", "passed"])
+
+    def test_combined_terminal_log_can_mix_new_routes_and_old_ping(self):
+        before = payload(2)
+        name = "R1-运行.log"
+        before["configs"][name] = ("<R1>display current-configuration\n" + before["configs"].pop("R1.cfg")
+                                   + "\n" + before["configs"][name])
+        current = deepcopy(before)
+        current["configs"][name] = current["configs"][name].replace("router-id 1.1.1.1", "router-id 1.1.1.11")
+        current["configs"][name] = current["configs"][name].replace("OSPF 10 2", "OSPF 10 3")
+        current["use_llm"] = False
+        prior = {"goal_assessment": check_goals(goals(), source_bundle(before)[0])}
+        for baseline in (before["configs"], current["configs"]):
+            analysis = investigate(current, prior, previous_materials=baseline)["investigation"]
+            checks = analysis["goal_assessment"]["checks"]
+            self.assertEqual([check["status"] for check in checks], ["needs_evidence", "passed", "passed"])
+            self.assertIn("OSPF 10 3", checks[1]["evidence"][0]["quote"])
+            prior = analysis
+
+    def test_replacement_runtime_only_log_refreshes_all_its_observations(self):
+        before = payload(2)
+        current = deepcopy(before)
+        current["configs"]["R1.cfg"] = current["configs"]["R1.cfg"].replace("router-id 1.1.1.1", "router-id 1.1.1.11")
+        current["use_llm"] = False
+        first = investigate(current, {"goal_assessment": checked(2)}, previous_materials=before["configs"])
+        self.assertEqual(first["investigation"]["goal_assessment"]["checks"][0]["status"], "needs_evidence")
+        retest = deepcopy(current)
+        name = "R1-运行.log"
+        retest["configs"][name] = retest["configs"][name].replace("OSPF 10 2", "OSPF 10 3")
+        final = investigate(retest, first["investigation"], previous_materials=current["configs"])
+        self.assertEqual(final["investigation"]["goal_assessment"]["status"], "passed")
+
     def test_each_observation_citation_matches_source_lines(self):
         sources, _ = source_bundle(payload(1))
         for row in check_goals(goals(), sources)["checks"]:

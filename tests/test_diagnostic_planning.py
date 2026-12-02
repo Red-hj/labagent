@@ -9,7 +9,7 @@ from unittest.mock import patch
 from labagent import investigation
 from labagent.diagnostic_planner import rank_checks
 from labagent.engine import fingerprint
-from labagent.experiment_goals import mark_stale_neighbor_materials
+from labagent.experiment_goals import mark_stale_runtime_materials
 from labagent.investigation_context import observed_device_commands, prepare_investigation
 from labagent.investigation_verification import verify_excerpt_claims, verify_minimal_ospf_wildcard_advice
 from labagent.report import generate_report
@@ -191,7 +191,7 @@ class DiagnosticCheckPlanningTests(unittest.TestCase):
             check, = analysis["goal_assessment"]["checks"]
             self.assertEqual(check["status"], status)
             if number > 1:
-                self.assertEqual(analysis["experiment_state"]["stale_neighbor_materials"], [material])
+                self.assertEqual(list(analysis["experiment_state"]["stale_runtime_blocks"]), [material])
             if status == "needs_evidence":
                 self.assertEqual(check["evidence"], [])
             if fresh:
@@ -200,8 +200,8 @@ class DiagnosticCheckPlanningTests(unittest.TestCase):
                     self.assertEqual(ref["quote"], body.splitlines()[ref["line"] - 1])
 
             sources, _ = sources_and_seen(payload)
-            stale = set(previous.get("experiment_state", {}).get("stale_neighbor_materials", []))
-            mark_stale_neighbor_materials(sources, previous_materials, stale)
+            stale = previous.get("experiment_state", {}).get("stale_runtime_blocks", {})
+            mark_stale_runtime_materials(sources, previous_materials, stale)
             observed = observed_device_commands(sources, previous_materials=previous_materials, criteria=[goal])
             self.assertEqual(("R1", command) in observed, status == "passed")
             attempts.append({"input": payload, "result": result, "created_at": f"2026-11-28T08:00:0{number}+00:00"})
@@ -249,7 +249,7 @@ class DiagnosticCheckPlanningTests(unittest.TestCase):
                 previous_materials = after
                 check, = previous["goal_assessment"]["checks"]
                 self.assertEqual(check["status"], expected)
-                self.assertNotIn("stale_neighbor_materials", previous["experiment_state"])
+                self.assertNotIn("stale_runtime_blocks", previous["experiment_state"])
                 if expected_source is None:
                     self.assertEqual(check["evidence"], [])
                 else:

@@ -2,14 +2,14 @@
 import ipaddress
 import re
 
-from .experiment_goals import evidence_blocks, citation, submitted_pings
-from .runtime_parser import parse_routes
+from .experiment_goals import (citation, evidence_blocks, is_config_block, route_table_observation,
+                               runtime_evidence_blocks, submitted_pings)
+from .runtime_parser import select_route_records
 from .operation_history import inspect_history
 
 IP = r"(?:\d{1,3}\.){3}\d{1,3}"
 DEVICE = r"[A-Za-z][A-Za-z0-9_.-]{0,39}"
 LINUX_ADDRESS = re.compile(r"(\S+?)\s+(UP|DOWN|UNKNOWN|LOWERLAYERDOWN|DORMANT)\s+(.*)")
-LINUX_ROUTE = re.compile(r"(" + IP + r"/\d+|default)\s+(?:nhid\s+\d+\s+)?(?:via\s+(" + IP + r")\s+)?dev\s+(\S+)(?:\s+(.*))?$")
 
 PATH_TOOL = {"type": "function", "function": {
     "name": "explain_network_path",
@@ -18,7 +18,7 @@ PATH_TOOL = {"type": "function", "function": {
                    "required": ["source", "target"], "additionalProperties": False}}}
 
 
-def build_map(sources):
+def build_map(sources, *, previous_materials=None, include_history=False):
     nodes, edges, arps = {}, {}, []
 
     def node(name):
@@ -41,8 +41,17 @@ def build_map(sources):
         n["interfaces"] = [old for old in n["interfaces"] if old["name"] != iface] + [entry]
         evidence(n, ref)
 
-    for block in evidence_blocks(sources):
+    runtime = runtime_evidence_blocks(sources, previous_materials, include_history=include_history)
+    current_sections = {(block["source_id"], block["start"]) for block in runtime}
+    topology = evidence_blocks(sources, include_history=include_history)
+    # Carried address inventory can identify devices. Current output or
+    # configuration lists take precedence when the same interface is described again.
+    topology.sort(key=lambda block: (block["source_id"], block["start"]) in current_sections or is_config_block(block))
+    for block in topology:
         name = block["device"]
+        current_output = (block["source_id"], block["start"]) in current_sections
+        if not current_output and block["kind"] == "user_message":
+            continue
         # Configuration headings, prompts and ordinary device filenames establish ownership.
         known = bool(re.fullmatch(r"(?:R|SW|PC|AR|LSW|FW|SRV)\d+", name, re.I) or block["command"] or block["section"])
         current = node(name) if known else None
@@ -67,7 +76,7 @@ def build_map(sources):
                 named = node(match[1]); address(named, "主机", match[2], match[3], ref)
                 if gateway := re.search(r"默认网关(?:为|是|[:：])\s*(" + IP + r")", text):
                     named["gateway"] = {"address": gateway[1], "evidence": [ref]}
-            if match := re.search(r"\b(" + DEVICE + r")(?:的)?ARP.*?(" + IP + r").*?(?:Incomplete|不完整)", text, re.I):
+            if current_output and (match := re.search(r"\b(" + DEVICE + r")(?:的)?ARP.*?(" + IP + r").*?(?:Incomplete|不完整)", text, re.I)):
                 # A row can mention several addresses; use the address immediately before Incomplete.
                 before = re.split(r"Incomplete|不完整", text, flags=re.I)[0]
                 ips = re.findall(IP, before)
@@ -99,26 +108,16 @@ def build_map(sources):
                 address(current, "主机", host_ip[0], host_mask, host_ip[1]); host_ip = None
             if match := re.search(r"(?:Default Gateway|默认网关)\s*[:：.]?\s*(" + IP + r")", text, re.I):
                 current["gateway"] = {"address": match[1], "evidence": [ref]}
-            if match := LINUX_ROUTE.fullmatch(text):
-                try:
-                    prefix = str(ipaddress.IPv4Network(match[1] if match[1] != "default" else "0.0.0.0/0", strict=False))
-                    if match[2]:
-                        ipaddress.IPv4Address(match[2])
-                except ValueError:
-                    continue
-                protocol = re.search(r"(?:^|\s)proto\s+(\w+)", match[4] or "")
-                current["route_table"] = True
-                current["routes"].append({"network": prefix, "next_hop": match[2], "interface": match[3],
-                                          "protocol": protocol[1].upper() if protocol else "运行路由", "evidence": [ref]})
-        if current:
-            try:
-                routes = parse_routes("\n".join(block["lines"]))
-            except ValueError:
-                routes = None
-            if routes is not None:
-                current["route_table"] = True
-                current["routes"] = [{**row, "evidence": [citation(block, row["line"])]} for row in routes]
-    pings, _, _ = submitted_pings(sources)
+    for block in runtime:
+        current = nodes.get(block["device"])
+        if current is None or (table := route_table_observation(block)) is None:
+            continue
+        # Each new table replaces this device's earlier rows.
+        current["route_table"] = table["rows"] is not None
+        current["route_complete"] = bool(table["complete_lines"])
+        current["route_evidence"] = [citation(block, number) for number in table["complete_lines"] or (table["header"],)]
+        current["routes"] = [{**row, "evidence": [citation(block, row["line"])]} for row in table["rows"] or ()]
+    pings, _, _ = submitted_pings(sources, previous_materials, include_history=include_history)
     # Keep the map's evidence budget in source order, independent of replay display.
     for event in inspect_history(sources, full=True)["events"][:400]:
         if re.fullmatch(DEVICE, event["device"]):
@@ -203,20 +202,32 @@ def explain_path(network, source, target):
                 step(name, "网关不在本地网段", "failed", f"{hop}不属于已提交的本机接口网段。", gateway["evidence"])
                 break
         else:
-            matching = [r for r in current["routes"] if destination in ipaddress.IPv4Network(r["network"], strict=False)]
-            if not matching:
+            routes = current["routes"]
+            selected = select_route_records(routes, destination, lowest_metric=all("metric" in row for row in routes))
+            if not selected:
                 if ping_passed:
                     step(name, "路径细节", "unmapped", f"端到端Ping已通过；当前材料尚未展开{name}的具体下一跳。")
                 else:
-                    step(name, "检查目标路由", "failed" if current["route_table"] else "needs_evidence",
-                         f"已提交的路由表中没有到{target}的匹配路由。" if current["route_table"] else f"补充{name}的路由表，继续确定到{target}的下一跳。",
-                         [ref for route in current["routes"] for ref in route["evidence"]][:4])
+                    complete = current.get("route_complete", False)
+                    detail = (f"当前路由表中没有到{target}的已安装匹配路由。" if complete
+                              else f"补充{name}的完整路由表，继续确定到{target}的下一跳。")
+                    step(name, "检查目标路由", "failed" if complete else "needs_evidence",
+                         detail, current.get("route_evidence", []))
                 break
-            route = max(matching, key=lambda r: ipaddress.IPv4Network(r["network"], strict=False).prefixlen)
-            hop = route.get("next_hop") or target
-            if hop == "0.0.0.0":
-                hop = target
-            step(name, "最长前缀路由匹配", "observed", f"{route['network']} · {route['protocol']} · 下一跳{hop}", route["evidence"])
+            references = [ref for row in selected for ref in row["evidence"]]
+            if any(row.get("link_down") for row in selected):
+                step(name, "检查出接口", "unmapped" if ping_passed else "needs_evidence",
+                     "匹配路由带有 linkdown，请核对出接口状态和实际选路。", references)
+                break
+            hops = {row["next_hop"] if row["next_hop"] not in (None, "0.0.0.0") else target for row in selected}
+            if len(hops) > 1:
+                step(name, "核对实际下一跳", "unmapped" if ping_passed else "needs_evidence",
+                     "路由表列出多个下一跳：" + "、".join(sorted(hops)) + "。", references)
+                break
+            hop = next(iter(hops))
+            route = selected[0]
+            protocols = "、".join(dict.fromkeys(row["protocol"] for row in selected))
+            step(name, "最长前缀路由匹配", "observed", f"{route['network']} · {protocols} · 下一跳{hop}", references)
         incomplete = next((a for a in reversed(network["arps"]) if a["device"] == name and a["address"] == hop), None)
         if incomplete and not ping_passed:
             step(name, "下一跳地址解析失败", "failed", f"{hop}的ARP状态为Incomplete，数据包停在下一跳解析。", incomplete["evidence"])

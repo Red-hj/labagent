@@ -7,8 +7,8 @@ from .knowledge import validate_scope, validate_course_documents
 from .personal import validate_memory_context
 from .learning import policy as learning_policy, STEP_TOOL
 from .experiment_state import experiment_context
-from .experiment_goals import (OSPF_NEIGHBOR_COMMAND, OUTPUT_EXCERPT, complete_config, complete_frr_neighbor_table,
-                               current_runtime_sources, evidence_blocks, is_config_block, submitted_pings)
+from .experiment_goals import (OUTPUT_EXCERPT, complete_config, complete_frr_neighbor_table,
+                               is_config_block, runtime_evidence_blocks, submitted_pings)
 from .investigation_prompts import system_instructions, GOAL_TOOL_NAMES
 from .operation_history import inspect_history, prompt_info
 from .connectivity import host_literals
@@ -121,7 +121,7 @@ def source_bundle(payload, conversation=None, *, previous_materials=None):
     return sources, warnings
 
 
-def mark_stale_neighbor_messages(sources, conversation, evidence_after):
+def mark_stale_runtime_messages(sources, conversation, evidence_after):
     try:
         cutoff = datetime.fromisoformat(evidence_after)
     except (TypeError, ValueError):
@@ -137,12 +137,15 @@ def mark_stale_neighbor_messages(sources, conversation, evidence_after):
         except (TypeError, ValueError):
             posted = None
         if posted is None or posted.tzinfo is None or posted < cutoff:
-            source["stale_neighbor"] = True
+            source["stale_runtime"] = True
 
 
 def manifest(sources):
     return [{key: source[key] for key in ("source_id", "device", "kind")} |
-            {"line_count": len(source["lines"]), "command": safe_text(source.get("command", ""))} for source in sources.values()]
+            {"line_count": len(source["lines"]), "command": safe_text(source.get("command", ""))} |
+            ({"runtime_evidence": "contains_history"}
+             if source.get("stale_runtime") or source.get("stale_runtime_blocks") else {})
+            for source in sources.values()]
 
 
 def submitted_host_addresses(payload, sources):
@@ -158,6 +161,8 @@ def submitted_host_addresses(payload, sources):
 
 def prepare_investigation(payload, sources, previous=None, *, conversation=None, previous_materials=None, connected=None, goal_checks=True, registry):
     active_learning = learning_policy(payload)
+    state = experiment_context(previous, payload, previous_materials)
+    state.pop("stale_runtime_blocks", None)
     messages = [
         {"role": "system", "content": system_instructions(active_learning, previous, connected=bool(connected), goal_checks=goal_checks)},
         {"role": "user", "content": json.dumps({"question": safe_text(payload["question"]), "materials": manifest(sources),
@@ -171,7 +176,7 @@ def prepare_investigation(payload, sources, previous=None, *, conversation=None,
             "verification_targets": (previous or {}).get("verification_targets", []),
             "saved_goals": (previous or {}).get("goal_assessment", {}).get("criteria", []),
             "previous_plan": safe_value((previous or {}).get("diagnostic_plan", {})),
-            "experiment_state": safe_value(experiment_context(previous, payload, previous_materials)),
+            "experiment_state": safe_value(state),
             "operation_history": {"event_count": inspect_history(sources)["event_count"], "tool": "inspect_operation_timeline"},
             "conversation": safe_value((conversation or [])[-6:])}, ensure_ascii=False)}]
     if current := sources.get("message:current"):
@@ -201,17 +206,14 @@ def _usable_frr_neighbors(block, command, text, table, targets):
 
 def observed_device_commands(sources, *, previous_materials=None, criteria=()):
     """Reuse current observations, but allow retests after a configuration changes."""
-    sources = current_runtime_sources(sources, previous_materials)
     required_neighbors = {}
     for goal in criteria:
         if goal["kind"] == "ospf_neighbor":
             required_neighbors.setdefault(goal["device"].casefold(), set()).add(goal["target"])
 
     commands, neighbor_devices = set(), set()
-    for block in reversed(evidence_blocks(sources)):
+    for block in reversed(runtime_evidence_blocks(sources, previous_materials)):
         command = normalize_check_command(block['command'])
-        if sources[block["source_id"]].get("stale_neighbor") and (not command or OSPF_NEIGHBOR_COMMAND.fullmatch(command)):
-            continue
         if not command or command in FRR_NEIGHBOR_COMMANDS:
             text = "\n".join(block["lines"])
             table = parse_frr_neighbors(text, command=command)
@@ -229,6 +231,6 @@ def observed_device_commands(sources, *, previous_materials=None, criteria=()):
         if is_config_block(block) and not complete_config(block):
             continue
         commands.add((block['device'], command))
-    for ping in submitted_pings(sources)[0]:
+    for ping in submitted_pings(sources, previous_materials)[0]:
         commands.add((ping['test_device'], 'ping ' + ping['target']))
     return commands

@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from labagent.agentarts_client import AgentArtsError
 from labagent.cloud_workflow import CloudWorkflow
@@ -13,6 +13,7 @@ from labagent.material_service import MaterialService, SessionNotFound
 from labagent.report import generate_report
 from labagent.store import Store
 from test_investigation import ROOT, ENV, stages, completion
+from test_mcp_learning import step as learning_step
 from test_resolution import GOAL, FEEDBACK, reported, call
 from test_experiment_goals import payload as goal_payload, scripted_completion
 
@@ -223,6 +224,97 @@ class SessionRecoveryTests(unittest.TestCase):
         self.assertEqual(final["investigation"]["goal_assessment"]["status"], "passed")
         self.assertEqual(final["status"], "verified_from_observations")
         self.assertEqual(len(self.store.history(first["session_id"])["attempts"]), 3)
+
+    def test_guided_ospf_followup_survives_tool_limit_retest_and_report(self):
+        def guided_model(stage):
+            diagnostic = scripted_completion(stage)
+
+            def complete(messages):
+                reply = diagnostic(messages)
+                if reply["tool_calls"][0]["function"]["name"] != "submit_hypotheses":
+                    return reply
+                return call("submit_learning_step", learning_step(stage="completed" if stage == 2 else "observe"))
+
+            return complete
+
+        request = {**goal_payload(0), "learning": {"level": 1}}
+        self.completion = guided_model(0)
+        initial = self.run_round(request)
+        session_id = initial["session_id"]
+        criteria = initial["investigation"]["goal_assessment"]["criteria"]
+        report = "R1 完整路由表里只有直连路由"
+        self.now += 10
+        self.completion = lambda _: call("submit_learning_step", learning_step(stage="completed"))
+        followup = self.run_round({**request, "session_id": session_id,
+                                  "interaction": {"type": "ask", "message": report}})
+        self.assertEqual(followup["agentarts"]["platform_session_id"], initial["agentarts"]["platform_session_id"])
+        self.assertEqual(followup["llm"]["model_status"], "step_limit")
+        self.assertEqual(followup["llm"]["guidance_source"], "experiment_evidence")
+        self.assertEqual(followup["investigation"]["goal_assessment"]["criteria"], criteria)
+        evidence = followup["investigation"]["learning"]["evidence"]
+        self.assertEqual(evidence[0]["source_id"], "message:current")
+        self.assertEqual(evidence[0]["quote"], report)
+        device_line = next(ref for ref in evidence if ref["device"] == "R1-运行.log")
+        self.assertEqual(request["configs"][device_line["device"]].splitlines()[device_line["line"] - 1], device_line["quote"])
+        self.assertEqual(len(followup["conversation"]), 2)
+
+        extra_check = Mock(return_value=call("submit_learning_step", learning_step(stage="observe")))
+        for stage, message in ((1, "静态路由让 Ping 恢复，请核对目标。"), (2, "已调整 OSPF，请核对新结果。")):
+            self.now += 301
+            self.completion = extra_check if stage == 2 else guided_model(stage)
+            result = self.run_round({**goal_payload(stage), "learning": {"level": 1}, "session_id": session_id,
+                                     "interaction": {"type": "verify", "message": message}})
+            self.assertEqual(result["session_id"], session_id)
+            self.assertTrue(result["agentarts"]["session_recovered"])
+            self.assertEqual(result["investigation"]["goal_assessment"]["criteria"], criteria)
+            checks = result["investigation"]["goal_assessment"]["checks"]
+            self.assertEqual([item["status"] for item in checks], ["passed", "failed", "failed"] if stage == 1 else ["passed"] * 3)
+            self.assertEqual(result["status"] == "verified_from_observations", stage == 2)
+        extra_check.assert_not_called()
+        self.assertEqual(result["investigation"]["learning"]["stage"], "completed")
+        self.assertEqual(result["llm"]["model_status"], "not_requested")
+        verification = result["interaction_checks"]["check_submitted_pings"]
+        self.assertEqual(verification["targets"], ["10.3.3.3"])
+        self.assertEqual([(row["sent"], row["received"]) for row in verification["pings"]], [(5, 5)])
+        self.assertEqual(result["investigation"]["pending_requests"], [])
+
+        reloaded = Store(self.store.path).history(session_id)
+        self.assertEqual(len(reloaded["attempts"]), 4)
+        self.assertEqual(len(reloaded["attempts"][-1]["result"]["conversation"]), 4)
+        exported = generate_report(reloaded)
+        self.assertIn(f"学生发言 · 本轮追问 第1行：{report}", exported)
+        self.assertIn(f"R1-运行.log 第{device_line['line']}行：{device_line['quote']}", exported)
+        self.assertIn("在 R3 执行 display ospf interface。", exported)
+        self.assertIn("## 本次运行复测", exported)
+        self.assertIn("| R1 · R1-运行.log | 10.3.3.3 | 5 | 5 | 通过 |", exported)
+
+        current = {**goal_payload(2), "learning": {"level": 1}, "session_id": session_id}
+        explanation = "最长前缀匹配先比较网段的前缀长度。"
+        self.completion = lambda _: call("submit_learning_step", learning_step(stage="reflect", explanation=explanation))
+        explained = self.run_round({**current, "interaction": {"type": "ask", "message": "为什么选择这条路由？"}})
+        self.assertEqual(explained["status"], "verified_from_observations")
+        self.assertEqual(explained["investigation"]["learning"]["explanation"], explanation)
+        self.assertEqual(explained["investigation"]["verification"], result["investigation"]["verification"])
+
+        failed = self.run_round({**current, "interaction": {
+            "type": "ask", "message": "<R1>ping 10.3.3.3\n5 packets transmitted, 0 received"}})
+        self.assertNotEqual(failed["status"], "verified_from_observations")
+        checks = failed["investigation"]["goal_assessment"]["checks"]
+        self.assertEqual(next(check["status"] for check in checks if check["kind"] == "reachability"), "failed")
+        self.assertNotIn("verification", failed["investigation"])
+
+        verified_again = self.run_round({**current, "interaction": {
+            "type": "verify", "message": current["configs"]["R1-运行.log"]}})
+        self.assertEqual(verified_again["status"], "verified_from_observations")
+
+        revised = goal_payload(2)
+        revised["configs"]["实验说明.txt"] += "\n要求：R2 也必须能访问 10.3.3.3。"
+        self.completion = extra_check
+        changed = self.run_round({**revised, "learning": {"level": 1}, "session_id": session_id,
+                                  "interaction": {"type": "verify", "message": "已更新实验要求，请重新核对。"}})
+        extra_check.assert_called_once()
+        self.assertEqual(changed["investigation"]["learning"]["stage"], "observe")
+        self.assertNotEqual(changed["status"], "verified_from_observations")
 
     def test_user_reported_completion_survives_recovery_and_conceptual_question(self):
         first = self.initial()
