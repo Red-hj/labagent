@@ -1,4 +1,4 @@
-"""Evaluate actual FRR observations against one shared set of experiment goals."""
+"""Evaluate actual routing lab observations against one shared set of experiment goals."""
 import difflib
 from datetime import datetime
 import ipaddress
@@ -11,7 +11,7 @@ from .runtime_parser import parse_linux_routes, select_route_records
 
 RUN_KIND = "labagent_repair_run"
 REPAIR_TOOL = {"type":"function", "function": {"name":"compare_repair_candidates",
-    "description":"读取FRR实验运行记录，用共同目标核对故障基线与候选修复或同轮连续复测。连续复测逐步比较新增通过和回退，以最后一次复测判断当前状态。",
+    "description":"读取实验运行记录，用共同目标核对故障基线与候选修复或同轮连续复测。连续复测逐步比较新增通过和回退，以最后一次复测判断当前状态。",
     "parameters":{"type":"object","properties":{"source_id":{"type":"string"}},"required":["source_id"],"additionalProperties":False}}}
 
 
@@ -114,7 +114,8 @@ def evaluate_phase(goals, phase, *, require_captures=False):
             passed = len(rows) == 1 and rows[0].get("converged") == "Full" and rows[0].get("ifaceAddress") == goal["peer_address"]
             detail = (f"{goal['device']}：对端 {goal['target']} 已达 Full。" if passed else
                       f"{goal['device']}：没有匹配对端地址 {goal['peer_address']} 的 Full 邻接。")
-            evidence = json.dumps(observed["neighbors"], ensure_ascii=False, indent=2)
+            raw = observed.get("neighbor_output")
+            evidence = raw if isinstance(raw, str) and raw.strip() else json.dumps(observed["neighbors"], ensure_ascii=False, indent=2)
         elif kind == "interface_admin_up":
             evidence = observed["interfaces"][goal["target"]]
             passed = interface_admin_up(evidence, goal["target"])
@@ -189,8 +190,12 @@ def _compare_run(run, *, require_captures=False):
     eligible = results[-1:] if sequential and len(results) > 1 else results[1:]
     successful = [row for row in eligible if row["status"] == "passed"]
     recommended = min(successful, key=lambda row: sum(len(lines) for lines in row["commands"].values())) if successful else None
-    comparison = {"title": run["title"], "source": "FRR实验运行记录", "run_id": run["run_id"],
-                  "environment": run["environment"], "phases": results,
+    environment = run["environment"]
+    engine = environment.get("engine") if isinstance(environment, dict) else None
+    routeros = isinstance(engine, str) and engine.startswith("RouterOS CHR ")
+    comparison = {"title": run["title"], "source": "RouterOS 实验运行记录" if routeros else "FRR实验运行记录",
+                  "run_id": run["run_id"],
+                  "environment": environment, "phases": results,
                   "recommended": recommended["id"] if recommended else None}
     if sequential:
         comparison["phase_mode"] = mode
