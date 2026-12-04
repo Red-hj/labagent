@@ -209,6 +209,33 @@ class ExperimentGoalTests(unittest.TestCase):
         self.assertEqual(result["routes"][0]["next_hop"], "10.12.0.2")
         self.assertEqual(result["evidence"][0]["quote"], route)
 
+    def test_vrp_zero_peer_summary_is_evidence_for_manual_and_mcp_materials(self):
+        command = "display ospf peer"
+        summary = " Total number of peer(s): 0"
+        question = "R1 的 OSPF 邻居 2.2.2.2 应达到 Full。"
+        goal = {"id": "adjacency", "title": question, "kind": "ospf_neighbor", "device": "R1",
+                "target": "2.2.2.2", "expected": "Full", "instruction": {"source_id": "question:initial", "line": 1}}
+        for captured_command, body, status in (
+            (command, summary, "failed"),
+            (command, summary + "\n Total number of peer(s): 1", "needs_evidence"),
+            (command, summary + "\n ---- More ----", "needs_evidence"),
+            ("display ospf 1 peer", summary, "needs_evidence"),
+        ):
+            for prefix in (f"<R1>{captured_command}\n",
+                           f"设备：R1\n命令：{captured_command}\n采集时间：2026-12-02T09:00:00+00:00\n"):
+                with self.subTest(prefix=prefix, body=body):
+                    log = prefix + " OSPF Process 1 with Router ID 1.1.1.1\n" + body
+                    payload = {"question": question, "configs": {"capture.log": log}}
+                    sources, _ = source_bundle(payload)
+                    result, _ = execute_tool("check_experiment_goals", {"goals": [goal]}, payload,
+                                             sources, {("question:initial", 1)})
+                    check, = result["checks"]
+                    self.assertEqual(check["status"], status)
+                    if status == "failed":
+                        ref, = check["evidence"]
+                        self.assertEqual(log.splitlines()[ref["line"] - 1], summary)
+                        self.assertEqual(ref["quote"], summary)
+
     def test_vrp_neighbor_goal_uses_router_id_and_keeps_state_line(self):
         requirement = "R1 的 OSPF 邻居 2.2.2.2 应达到 2-Way。"
         current = {"question": requirement, "configs": {"neighbors.log": (

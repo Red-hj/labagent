@@ -22,6 +22,22 @@ def _operation_location(event):
     return f"{clean(event['material'])} 第{event['line']}行"
 
 
+def _room_material_rows(attempts):
+    rows, previous = [], {}
+    for number, attempt in enumerate(attempts, 1):
+        materials = attempt["result"].get("room_material_versions")
+        if materials is None:
+            continue
+        for name, entry in materials.items():
+            if entry != previous.get(name):
+                rows.append(f"| {number} | {clean(name)} | {clean(entry['author'])} | {entry['revision']} |")
+        previous = materials
+    if not rows:
+        return []
+    return ["", "## 协作材料版本", "", "按诊断轮次记录本次使用的新增或更新材料。", "",
+            "| 轮次 | 材料 | 提交人 | 文件版本 |", "| --- | --- | --- | --- |", *rows]
+
+
 def generate_report(history):
     latest = history["attempts"][-1]
     result, payload = latest["result"], latest["input"]
@@ -107,6 +123,7 @@ def generate_report(history):
             rows.append(f"| {number} | {clean(model.get('model', '未配置'))} | {clean(model['status'])} | {clean(tools)} | {model.get('elapsed_ms', '—')} |")
         model = result.get("llm", {})
         rows += ["", "本次模型补充：", "", clean(model.get("text") or model.get("message", "本次未调用模型"))]
+    rows += _room_material_rows(history["attempts"])
     rows += ["", "## 执行步骤", ""]
     for step in result["trace"]:
         rows.append(f"- {step['step']}. {clean(step['component'])}：{clean(step['action'])}")
@@ -160,24 +177,32 @@ def _path_assessment_rows(attempts):
     return ["", "## 网络路径核对", *rows] if rows else []
 
 
+GOAL_REVIEW_LABEL = "实验要求已变更，待重新核对"
+
+
 def _goal_assessment_rows(attempts):
-    checks_by_round = [attempt["result"].get("investigation", {}).get("goal_assessment", {}).get("checks", [])
-                       for attempt in attempts]
-    if not any(checks_by_round):
+    assessments = [attempt["result"].get("investigation", {}).get("goal_assessment", {}) for attempt in attempts]
+    if not any(assessment.get("checks") or assessment.get("review_required") for assessment in assessments):
         return []
     rows = ["", "## 实验目标逐项核对", ""]
     multi_round = len(attempts) > 1
     if multi_round:
         rows += ["| 轮次 | 已满足 / 总目标 | 未满足 | 待补充输出 |", "| --- | --- | --- | --- |"]
-        for number, checks in enumerate(checks_by_round, 1):
+        for number, assessment in enumerate(assessments, 1):
+            checks = assessment.get("checks", [])
+            if assessment.get("review_required"):
+                rows.append(f"| {number} | {GOAL_REVIEW_LABEL} | — | — |")
+                continue
             if not checks:
                 rows.append(f"| {number} | 本轮无核对记录 | — | — |")
                 continue
             passed, failed, pending = (sum(check["status"] == key for check in checks)
                                        for key in ("passed", "failed", "needs_evidence"))
             rows.append(f"| {number} | {passed}/{len(checks)} | {failed} | {pending} |")
-    for number, (attempt, checks) in enumerate(zip(attempts, checks_by_round), 1):
-        if not checks:
+    if not multi_round and assessments[0].get("review_required"):
+        rows.append(GOAL_REVIEW_LABEL)
+    for number, (attempt, assessment) in enumerate(zip(attempts, assessments), 1):
+        if not (checks := assessment.get("checks", [])):
             continue
         if multi_round:
             rows += ["", f"### 第{number}轮", ""]
@@ -199,15 +224,21 @@ def generate_open_report(history):
     result, payload = latest["result"], latest["input"]
     analysis = result.get("investigation", {})
     conclusion = STATUS_LABELS.get(result["status"], "继续排查")
-    if result.get("llm", {}).get("status") not in ("ok", "cancelled") and result["status"] not in RESOLVED_STATUSES:
+    goal_review = analysis.get("goal_assessment", {}).get("review_required")
+    if goal_review and result["status"] == "needs_information":
+        conclusion = GOAL_REVIEW_LABEL
+    elif result.get("llm", {}).get("status") not in ("ok", "cancelled") and result["status"] not in RESOLVED_STATUSES:
         conclusion = "本轮分析未完成，材料已保存"
     goal = analysis.get("experiment_goal") or experiment_goal(attempts[0]["input"])
     rows = ["# 网络实验诊断过程报告", "", f"会话编号：{history['session_id']}", f"当前结论：{conclusion}",
             "案例来源：" + ("预置演示案例" if payload.get("evidence_kind") == "demo" else "用户提交"),
             "", "## 实验目标", "", clean(goal), "", "## 最终结论", "", conclusion]
-    closed_attempt = next((attempt for attempt in reversed(attempts) if attempt["result"]["status"] == result["status"]
-                           and attempt["result"].get("investigation", {}).get("summary")
-                           and attempt["input"].get("interaction", {}).get("type") != "ask"), latest)
+    closed_attempt = latest
+    if not goal_review and not (result["status"] == "needs_information"
+                                and result.get("llm", {}).get("guidance_source") == "experiment_evidence"):
+        closed_attempt = next((attempt for attempt in reversed(attempts) if attempt["result"]["status"] == result["status"]
+                               and attempt["result"].get("investigation", {}).get("summary")
+                               and attempt["input"].get("interaction", {}).get("type") != "ask"), latest)
     summary = analysis.get("resolution_summary") or closed_attempt["result"].get("investigation", {}).get("summary") or analysis.get("summary")
     if summary:
         rows += ["", clean(summary)]
@@ -347,6 +378,7 @@ def generate_open_report(history):
             if "chunk_id" in doc:
                 rows.append(f"  - 版本 {clean(doc.get('version'))}；第{doc['line_start']}～{doc['line_end']}行；正文 SHA256 {doc['content_hash']}")
                 rows.append("  - 保存的原文片段：" + clean(doc["content"]))
+    rows += _room_material_rows(attempts)
     changes = [(number, item) for number, attempt in enumerate(attempts, 1)
                for item in attempt["result"].get("material_changes", {}).get("items", [])]
     if changes:

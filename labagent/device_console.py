@@ -15,6 +15,7 @@ DEFAULT_COMMANDS = [
     "display ospf peer", "display ospf interface", "display current-configuration",
 ]
 PROMPT = re.compile(r"(?:^|\n)(<[^<>\r\n]{1,80}>|\[[^\[\]\r\n]{1,80}\])[ \t]*\Z")
+VRP_VIEW_SUFFIX = re.compile(r"-(?:ospf-\d+(?:-area-[\w.]+)?|(?:GigabitEthernet|Ethernet|GE|LoopBack|Vlanif|Tunnel|Eth-Trunk)[\w/.-]*|interface[^\s]*)$", re.I)
 MORE = re.compile(r"-{2,}\s*More\s*-{2,}", re.IGNORECASE)
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
 AUTH = re.compile(r"(?:password|username|login|密码|用户名)\s*[:：]\s*$", re.IGNORECASE)
@@ -162,7 +163,7 @@ def _read_prompt(connection, stream, deadline, *, prompt=None):
     raise ConsoleError("等待设备命令提示符超时，请确认设备已启动且控制台可用。")
 
 
-def read_command(device, command, *, timeout=18):
+def read_command(device, command, *, timeout=18, target=None, lab_devices=()):
     if command not in device["commands"]:
         raise ConsoleError("本台设备未开放这个检查命令。")
     deadline = time.monotonic() + timeout
@@ -171,6 +172,12 @@ def read_command(device, command, *, timeout=18):
             stream = TelnetStream(connection.sendall)
             _, initial = _read_prompt(connection, stream, deadline)
             prompt = initial[1]
+            name = prompt[1:-1]
+            if prompt.startswith("[") and (suffix := VRP_VIEW_SUFFIX.search(name)):
+                name = name[:suffix.start()]
+            actual = next((alias for alias in lab_devices if alias.casefold() == name.casefold()), None)
+            if target and actual and actual != target:
+                raise ConsoleError(f"配置为 {target} 的端口实际显示 {actual}，请核对设备与控制台端口。")
             connection.sendall(command.encode("ascii") + b"\r\n")
             text, final = _read_prompt(connection, stream, deadline, prompt=prompt)
     except OSError:

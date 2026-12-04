@@ -83,6 +83,7 @@ class Rooms:
                     self.event(room, actor, "material", ("移除 " if text is None else "更新 " if old else "补充 ") + name)
                 if len(room["materials"]) > 20:
                     raise ValueError("一个实验最多保存20份材料")
+                previous_question = room["question"]
                 if "question" in payload:
                     question = payload["question"]
                     if not isinstance(question, str) or len(question) > 10000:
@@ -94,8 +95,9 @@ class Rooms:
                 recordings = payload.get("recordings", [])
                 if not isinstance(recordings, list) or not all(isinstance(i, str) and len(i) == 32 and all(c in "abcdef0123456789" for c in i) for i in recordings):
                     raise ValueError("截图或录屏编号错误")
-                room["recordings"] = list(dict.fromkeys(room["recordings"] + recordings))[-15:]
-                if patches or room["question"] != json.loads(row[0])["question"]:
+                previous_recordings = room["recordings"]
+                room["recordings"] = list(dict.fromkeys(previous_recordings + recordings))[-15:]
+                if patches or room["question"] != previous_question or room["recordings"] != previous_recordings:
                     room["revision"] += 1
             elif action == "task":
                 title = self.text(payload.get("title"), "请填写检查内容，最多200字", 200)
@@ -122,6 +124,9 @@ class Rooms:
         actor = self.text(payload.get("room_actor"), "请填写你的姓名", 40)
         prepared = dict(payload)
         prepared["configs"] = {k: v["content"] for k, v in room["materials"].items()}
+        prepared["_room_material_versions"] = {
+            name: {"author": item["author"], "revision": item["revision"]} for name, item in room["materials"].items()
+        }
         prepared["question"] = room["question"] or payload.get("question")
         prepared["recordings"] = room["recordings"]
         session = room.get("session")

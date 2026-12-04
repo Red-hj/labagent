@@ -1,6 +1,8 @@
 """Reconstruct CLI attempts, observed views and errors with original line evidence."""
 import re
 
+from .device_console import VRP_VIEW_SUFFIX
+
 TIME = re.compile(r"^\s*\[?(\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?)\]?\s*")
 VRP = re.compile(r"^\s*(?:<([^>]+)>|\[([^\]]+)\])\s*(.*)$")
 IOS = re.compile(r"^\s*([\w.-]+)(\([^)]*\))?[#>]\s*(.*)$")
@@ -30,7 +32,7 @@ def prompt_info(text):
     if match:
         inner = match[1] or match[2]
         # Match the view suffix, preserving hyphens in actual device names.
-        suffix = re.search(r"-(?:ospf-\d+(?:-area-[\w.]+)?|(?:GigabitEthernet|Ethernet|GE|LoopBack|Vlanif|Tunnel|Eth-Trunk)[\w/.-]*|interface[^\s]*)$", inner, re.I)
+        suffix = VRP_VIEW_SUFFIX.search(inner)
         device = inner[:suffix.start()] if suffix else inner
         view = "user" if match[1] else "ospf_area" if re.search(r"-ospf-\d+-area-", inner, re.I) else "ospf" if re.search(r"-ospf-\d+$", inner, re.I) else "interface" if suffix else "system"
         return device, view, inner, match[3], "vrp"

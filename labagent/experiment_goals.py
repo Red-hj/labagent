@@ -13,7 +13,7 @@ from .connectivity import IP, parse_ping_records
 from .runtime_parser import (FRR_NEIGHBOR_COMMAND, FRR_NEIGHBOR_HEADER, FRR_ROUTE_LEGEND, LINUX_ROUTE_COMMAND, LINUX_ROUTE_ROW,
                              FRR_NEIGHBOR_COMMANDS, FRR_NEIGHBOR_JSON_COMMAND, OSPF_NEIGHBOR_STATES,
                              parse_frr_neighbors, parse_frr_routes, parse_linux_routes, parse_neighbors,
-                             parse_routes, select_route_records)
+                             parse_routes, select_route_records, zero_vrp_peer_lines)
 from .operation_history import TIME, prompt_info
 from .parser import area_id, interface_id, ospf_bindings, parse_config
 
@@ -343,6 +343,63 @@ def explicit_area_goals(sources):
                     if len(goals) == 8:
                         return list(goals.values())
     return list(goals.values())
+
+
+DECLARED_OSPF_GOAL = re.compile(r"(?:实验目标|要求)\s*[：:]\s*(?P<text>.+)")
+DELEGATED_OSPF_QUESTION = re.compile(
+    rf"请?\s*按(?:实验)?说明\s*(?:(?:完成|核对)\s*OSPF\s*实验|"
+    rf"排查\s*(?P<device>[A-Za-z][\w.-]*?)\s*到\s*(?P<target>{IP.pattern})\s*的访问[，,]\s*并核对\s*OSPF\s*要求)[。！!]?",
+    re.I,
+)
+DECLARED_OSPF_CHECKS = (
+    ("reachability", "", re.compile(
+        rf"(?P<device>[A-Za-z][\w.-]*?)\s*访问\s*(?:[A-Za-z][\w.-]*的\s*LoopBack\d+\s*地址\s*)?"
+        rf"(?P<target>{IP.pattern})\s*[，,]\s*Ping\s*全部成功", re.I)),
+    ("route_protocol", "OSPF", re.compile(
+        rf"(?P<device>[A-Za-z][\w.-]*?)\s*必须通过\s*OSPF\s*学习\s*(?P<target>{IP.pattern}/\d{{1,2}})\s*的路由", re.I)),
+    ("config_absent", "", re.compile(
+        r"(?P<device>[A-Za-z][\w.-]*?)\s*的当前配置中不得使用\s*(?P<target>ip\s+route-static)\s*命令", re.I)),
+)
+
+
+def declared_ospf_goals(sources):
+    """Read a fully supported written rubric if the student delegates to the lab sheet."""
+    question = DELEGATED_OSPF_QUESTION.fullmatch(sources.get("question:initial", {}).get("text", "").strip())
+    if not question:
+        return []
+    instructions = [source for source in sources.values() if source["kind"] == "submitted_material"
+                    and INSTRUCTION_FILE.search(source["device"])]
+    if len(instructions) != 1:
+        return []
+    source, = instructions
+    goals = []
+    for number, line in enumerate(source["lines"], 1):
+        text = line.strip()
+        if not text or re.match(r"(?:拓扑|材料来源)\s*[：:]", text):
+            continue
+        declaration = DECLARED_OSPF_GOAL.fullmatch(text)
+        if not declaration:
+            return []
+        for kind, expected, grammar in DECLARED_OSPF_CHECKS:
+            match = grammar.fullmatch(declaration["text"].rstrip("。"))
+            if match:
+                goal = {"id": f"declared:{number}", "kind": kind, "device": match["device"],
+                        "title": text, "target": match["target"], "expected": expected,
+                        "instruction": {"source_id": source["source_id"], "device": source["device"],
+                                        "line": number, "quote": line}}
+                try:
+                    validate_goal_fields(goal)
+                except ValueError:
+                    return []
+                goals.append(goal)
+                break
+        else:
+            return []  # A partial rubric cannot decide that the whole lab is complete.
+    if question["device"] and not any(
+            goal["kind"] == "reachability" and goal["device"].casefold() == question["device"].casefold()
+            and goal["target"] == question["target"] for goal in goals):
+        return []
+    return goals if len(goals) <= 8 else []
 
 
 def _ping(goal, pings):
@@ -709,6 +766,11 @@ def _ospf_neighbor(goal, blocks):
                     lines.extend(sorted({peers[0]["line"], peers[-1]["line"]}))
                 evidence = [citation(block, number) for number in lines]
                 return "failed", f"{device} 的完整 FRRouting OSPF 邻居表中没有 Router ID {router_id}。", evidence
+            if (command == "display ospf peer" and not peers
+                    and not OUTPUT_EXCERPT.search(text) and not OUTPUT_EXCERPT.search(block["material"])
+                    and (lines := zero_vrp_peer_lines(text))):
+                evidence = [citation(block, number) for number in lines[:3]]
+                return "failed", f"{device} 当前没有 OSPF 邻居，未达到 Router ID {router_id} 为 {expected} 的要求。", evidence
             line = (frr_table["header_line"] if frr_table is not None else
                     next((number for number, row in enumerate(block["lines"], 1) if row.strip()), None))
             return "needs_evidence", missing, [citation(block, line)] if line is not None else []

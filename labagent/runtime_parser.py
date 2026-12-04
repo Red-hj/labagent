@@ -126,6 +126,15 @@ def parse_frr_neighbors(text, *, command=""):
     return {"header_line": header + 1, "rows": rows, "fully_parsed": fully_parsed}
 
 
+VRP_PEER_COUNT = re.compile(r"\s*total number of peer(?:\(s\)|s)?\s*:\s*(\d{1,10})\s*", re.I)
+
+
+def zero_vrp_peer_lines(text):
+    totals = [(number, match[1]) for number, line in enumerate(text.splitlines(), 1)
+              if (match := VRP_PEER_COUNT.fullmatch(line))]
+    return [number for number, _ in totals] if all(int(count) == 0 for _, count in totals) else []
+
+
 def parse_neighbors(text):
     records = []
     local_ip = peer = router_id = None

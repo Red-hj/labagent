@@ -13,7 +13,7 @@ from labagent.engine import diagnose, fingerprint, validate
 from labagent.experiment_goals import check_route_selection, evidence_blocks
 from labagent.investigation import safe_text, source_bundle
 from labagent.operation_history import prompt_info
-from labagent.runtime_parser import normalize_outputs, parse_neighbors, parse_ping, parse_routes
+from labagent.runtime_parser import normalize_outputs, parse_neighbors, parse_ping, parse_routes, zero_vrp_peer_lines
 from scripts.evaluate_b import assess
 
 CASES = tuple(f'lab_{i:02d}' for i in range(1, 6))
@@ -49,11 +49,6 @@ def capture_time(value):
     return stamp if stamp.utcoffset() is not None else None
 
 
-def reports_zero_peers(text):
-    """A blank/truncated dump is not evidence of zero OSPF peers."""
-    return bool(re.search(r'(?im)^\s*total number of peer(?:\(s\)|s)?\s*:\s*0\s*$', text))
-
-
 def check_stage(template, expected, files, *, healthy, require_route_evidence=False):
     evidence = {}
     if require_route_evidence:
@@ -78,7 +73,7 @@ def check_stage(template, expected, files, *, healthy, require_route_evidence=Fa
     for router in ROUTERS:
         neighbor_text = files[f'{router}-ospf.txt']
         route_text = files[f'{router}-routes.txt']
-        if not (parse_neighbors(neighbor_text) or reports_zero_peers(neighbor_text)):
+        if not (parse_neighbors(neighbor_text) or zero_vrp_peer_lines(neighbor_text)):
             errors.append(f'{router} 邻居输出缺少可识别的详细记录或明确的零邻居汇总。')
         try:
             routes = parse_routes(route_text)
@@ -121,7 +116,7 @@ def check_stage(template, expected, files, *, healthy, require_route_evidence=Fa
         errors.append('故障阶段仍观察到预期链路的 Full 邻居。')
     if not healthy:
         for router in ROUTERS:
-            if not any(row['device'] == router for row in mapped) and not reports_zero_peers(files[f'{router}-ospf.txt']):
+            if not any(row['device'] == router for row in mapped) and not zero_vrp_peer_lines(files[f'{router}-ospf.txt']):
                 errors.append(f'{router} 未提交预期链路的邻居详情或明确的零邻居汇总。')
 
     selected = {row['device']: row['route'] for row in runtime['runtime_checks'] if row['check'] == 'route_lookup'}

@@ -85,6 +85,11 @@ WRITE_COMMAND = re.compile(r"(?im)\b(?:undo\s+(?:shutdown|network|ip|ospf)\b|"
     r"ip\s+(?:address|route(?:-static)?)\s+\d|router\s+ospf\s+\d|ospf\s+\d|network\s+\d|no\s+shutdown\b)")
 
 
+READ_CHECK = re.compile(
+    r"(?i)(?<![A-Za-z0-9_.-])(?:(?:display|show)\s+[A-Za-z][A-Za-z0-9-]*|ping\s+(?=[0-9<-]))"
+)
+
+
 def instructions(active, previous=None):
     level = active["level"]
     return ("\n本轮为持续实验引导。学生可能刚开始、做到一半不会、命令报错或结果不符；不要要求先做完整个实验。"
@@ -114,8 +119,12 @@ def validate_step(args, active, cite, context):
     evidence = [cite(item) for item in args["evidence"]]
     if active["level"] < 3 and WRITE_COMMAND.search("\n".join(args[key] for key in keys - {"evidence"})):
         raise ValueError("当前为逐步提示，请改为只读检查或留空练习，不下发修复命令")
+    if active["level"] < 3 and len(READ_CHECK.findall(args["action"])) > 1:
+        raise ValueError("当前引导只保留一条检查命令。把其他检查留到学生回报后，并写清这一条要观察什么")
     assessment = context.get("goal_assessment", {})
     if args["stage"] == "completed" and assessment.get("status") != "passed":
+        if assessment.get("review_required"):
+            raise ValueError("实验要求已变更，请先读取本轮说明并重新建立目标")
         raise ValueError("还没有本轮实验目标全部通过的证据，请继续引导当前步骤")
     step = {**args, "evidence": evidence, **active}
     reply = "\n\n".join(args[key] for key in ("explanation", "action", "expected_observation", "question"))

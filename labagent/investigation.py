@@ -17,9 +17,10 @@ from .model import configured, chat_completion, ModelError, public_config, bound
 from .session_state import RESOLVED_OUTCOMES, experiment_goal, ordered_materials
 from .experiment_state import experiment_context, summarize_experiment
 from .progress import emit_progress, ToolProgress
-from .experiment_goals import (GOAL_TOOL, ROUTE_TOOL, area_instruction_supports_goal, validate_goal_fields,
+from .experiment_goals import (GOAL_TOOL, INSTRUCTION_FILE, ROUTE_TOOL, area_instruction_supports_goal, validate_goal_fields,
                                check_goals, check_route_selection, checked_frr_area_repair, complete_config, evidence_blocks,
-                               explicit_area_goals, is_config_block, mark_stale_runtime_materials, neighbor_instruction_supports_goal,
+                               declared_ospf_goals, explicit_area_goals, is_config_block, mark_stale_runtime_materials,
+                               neighbor_instruction_supports_goal,
                                ospf_loopback_followup, pending_ospf_loopback_evidence, runtime_evidence_blocks, submitted_pings)
 from .diagnostic_planner import PLAN_TOOL, validate_plan
 from .operation_history import HISTORY_TOOL, inspect_history, model_history
@@ -101,8 +102,8 @@ def _check_experiment_goals(args, payload, sources, seen, *, previous_materials=
         if goal["kind"] == "reachability" and address_literal(goal["target"]) not in submitted_host_addresses(payload, sources):
             raise ValueError("材料未提供该 Ping 目的地址。请先索要目标端点实际 IP，暂不建立该目标。")
         saved.append({**goal, "instruction": instruction})
-    if not saved and not explicit_area_goals(sources):
-        raise ValueError("请先从已读取的实验说明提取具体目标")
+    if not saved and (context.get("review_required") or not explicit_area_goals(sources)):
+        raise ValueError("请先从已读取的本轮实验说明提取具体目标")
     if len(saved) > 8:
         raise ValueError("最多8项实验目标")
     context["criteria"] = saved
@@ -270,6 +271,8 @@ def _submit_hypotheses(args, payload, sources, seen, *, previous_materials=None,
         args = {"summary": detail, "hypotheses": [], "evidence_requests": []}
     assessment = assess_goals(context, sources, seen, payload, previous_materials)
     if args.get("outcome") == "observations_passed" and assessment and assessment["status"] != "passed":
+        if assessment.get("review_required"):
+            raise ValueError("实验要求已变更，请先读取本轮说明并重新建立目标")
         missing = "；".join(item["detail"] for item in assessment["checks"] if item["status"] != "passed")
         raise ValueError("实验目标还未全部满足，请据此继续排查：" + missing)
     interaction = payload.get("interaction")
@@ -336,16 +339,49 @@ def _review_learning(args, active, assessment, sources, seen, payload, previous_
     return observation
 
 
+def _current_goal_instruction(ref, sources, previous_materials):
+    source = sources.get(ref["source_id"])
+    material = ref.get("device")
+    from_file = ref["source_id"].startswith("config:")
+    if from_file and material and (not source or source["device"] != material):
+        source = next((value for key, value in sources.items()
+                       if key.startswith("config:") and value["device"] == material), None)
+    if not source or not 0 < ref["line"] <= len(source["lines"]) or source["lines"][ref["line"] - 1] != ref["quote"]:
+        return False
+    return not (from_file and previous_materials is not None
+                and previous_materials.get(source["device"]) != source["text"])
+
+
 def _same_goal_instructions(assessment, sources, previous_materials):
-    for goal in assessment["criteria"]:
-        ref = goal["instruction"]
-        source = sources.get(ref["source_id"])
-        if not source or not 0 < ref["line"] <= len(source["lines"]) or source["lines"][ref["line"] - 1] != ref["quote"]:
-            return False
-        if (ref["source_id"].startswith("config:") and previous_materials is not None
-                and previous_materials.get(source["device"]) != source["text"]):
-            return False  # An edited assignment may contain new criteria.
-    return bool(assessment["criteria"])
+    return bool(assessment["criteria"]) and all(
+        _current_goal_instruction(goal["instruction"], sources, previous_materials) for goal in assessment["criteria"])
+
+
+def _previous_with_current_requirements(previous, sources, payload, previous_materials):
+    assessment = (previous or {}).get("goal_assessment", {})
+    goals = assessment.get("criteria") or assessment.get("checks", [])
+    if not goals:
+        return previous
+    stable_refs = [goal["instruction"] for goal in goals
+                   if goal["instruction"]["source_id"].startswith(("config:", "question:initial"))]
+    materials = payload["configs"]
+    changed_sheets = previous_materials is not None and any(
+        INSTRUCTION_FILE.search(name) and materials.get(name) != previous_materials.get(name)
+        for name in materials.keys() | previous_materials.keys())
+    if not changed_sheets and all(_current_goal_instruction(ref, sources, previous_materials) for ref in stable_refs):
+        return previous
+    # Historical results stay in earlier attempts. The live session needs a new goal set.
+    updated = dict(previous)
+    for key in ("verification", "resolution_summary", "learning", "pending_requests", "evidence_requests", "diagnostic_plan"):
+        updated.pop(key, None)
+    goal = experiment_goal(payload)
+    state = dict(updated.get("experiment_state", {}), goal=goal)
+    state.pop("current_step", None)
+    state.pop("pending_requests", None)
+    updated.update(experiment_state=state, experiment_goal=goal, outcome="investigating",
+                   verification_targets=[], summary="实验要求已变更，需重新核对目标。",
+                   goal_assessment={"review_required": True, "criteria": [], "checks": [], "status": "in_progress"})
+    return updated
 
 
 def _verified_learning_retest(payload, sources, previous, previous_materials, *, goal_checks):
@@ -406,7 +442,9 @@ def _run_investigator(payload, sources, previous=None, completion=None, *, conve
     # Current follow-up lines were already supplied to the model with their source ID.
     current_lines = sources.get("message:current", {}).get("lines", [])
     seen = {("message:current", number) for number in range(1, len(current_lines) + 1)}
-    diagnostic_context = {"criteria": (previous or {}).get("goal_assessment", {}).get("criteria", []),
+    prior_assessment = (previous or {}).get("goal_assessment", {})
+    diagnostic_context = {"criteria": prior_assessment.get("criteria", []),
+                          "review_required": prior_assessment.get("review_required", False),
                           "goal_checks_disabled": not goal_checks}
     start = time.monotonic()
     def info():
@@ -538,9 +576,13 @@ def _run_investigator(payload, sources, previous=None, completion=None, *, conve
         nonlocal outcome, pending_learning, pending_item
         try:
             emit_progress("learning_review", "正在核对提示级别、原文依据和当前步骤…")
-            assessment = assess_goals(diagnostic_context, sources, seen, payload, previous_materials)
+            declared = declared_ospf_goals(sources) if goal_checks and not diagnostic_context["criteria"] else []
+            context = {**diagnostic_context, "criteria": declared} if declared else diagnostic_context
+            assessment = assess_goals(context, sources, seen, payload, previous_materials)
             observation = _review_learning(pending_learning, active_learning, assessment, sources, seen,
                                            payload, previous_materials)
+            if declared:
+                diagnostic_context["criteria"] = declared
             if (guided_followup and (previous or {}).get("outcome") == "observations_passed"
                     and observation["outcome"] != "observations_passed" and assessment.get("status") == "passed"
                     and _same_goal_instructions(assessment, sources, previous_materials)):
@@ -632,6 +674,8 @@ def investigate(payload, previous=None, completion=None, *, conversation=None, p
     validate_open(payload)
     started_at = datetime.now(timezone.utc).isoformat()
     sources, warnings = source_bundle(payload, conversation, previous_materials=previous_materials)
+    if goal_checks:
+        previous = _previous_with_current_requirements(previous, sources, payload, previous_materials)
     previous_state = (previous or {}).get("experiment_state", {})
     stale_blocks = previous_state.get("stale_runtime_blocks", {})
     legacy_materials = set(previous_state.get("stale_neighbor_materials", ()))

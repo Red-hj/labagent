@@ -5,8 +5,9 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from scripts.verify_b_evidence import (ROOT, TERMINAL_COMMANDS, capture_time, check_capture, check_stage,
-                                       export_capture, import_terminals, read_json, split_terminal)
-from labagent.experiment_goals import check_route_selection, evidence_blocks
+                                       export_capture, import_terminals, read_json, split_terminal,
+                                       CAPTURE_FILES, LAB02_INSTRUCTIONS)
+from labagent.experiment_goals import check_goals, check_route_selection, evidence_blocks
 from labagent.investigation import source_bundle
 
 
@@ -42,6 +43,50 @@ class BEvidenceTests(unittest.TestCase):
                              (good + '<R1>display ospf peer\nTotal number of peer(s): 0\n', '多次输出')):
             with self.subTest(problem=problem), self.assertRaisesRegex(ValueError, problem):
                 split_terminal('R1', raw)
+
+    def test_lab02_synthetic_vrp_checklist_agrees_for_manual_and_mcp_observations(self):
+        question = LAB02_INSTRUCTIONS + "R1 的 OSPF 邻居 2.2.2.2 应达到 Full。\nR2 的 OSPF 邻居 1.1.1.1 应达到 Full。"
+        instructions = question.splitlines()
+        specs = (
+            ("reachability", "PC1", "192.168.20.10", "", 3),
+            ("reachability", "PC2", "192.168.10.10", "", 3),
+            ("route_protocol", "R1", "192.168.20.0/24", "OSPF", 4),
+            ("route_protocol", "R2", "192.168.10.0/24", "OSPF", 4),
+            ("ospf_neighbor", "R1", "2.2.2.2", "Full", 6),
+            ("ospf_neighbor", "R2", "1.1.1.1", "Full", 7),
+        )
+        goals = [{"id": f"{kind}:{device}", "title": f"{device} {target}", "kind": kind, "device": device,
+                  "target": target, "expected": expected,
+                  "instruction": {"source_id": "question:initial", "line": line, "quote": instructions[line - 1]}}
+                 for kind, device, target, expected, line in specs]
+        for connected in (False, True):
+            previous = None
+            for healthy, expected_passes in ((False, 1), (True, 8)):
+                with self.subTest(connected=connected, healthy=healthy):
+                    _, files = fixture(healthy)
+                    count = 1 + int(healthy)
+                    for router in ("R1", "R2"):
+                        name = f"{router}-routes.txt"
+                        files[name] = f"Routing Table : Public\nDestinations : {count} Routes : {count}\n" + files[name]
+                    materials = {}
+                    for name, body in files.items():
+                        device, command = CAPTURE_FILES[name]
+                        if connected and device in {"R1", "R2"}:
+                            hour = 9 + int(healthy)
+                            prefix = f"设备：{device}\n命令：{command}\n采集时间：2026-12-02T{hour:02d}:00:00+00:00\n"
+                            materials["MCP-" + name] = prefix + body
+                        else:
+                            materials[name] = f"<{device}>{command}\n" + body
+                    sources, _ = source_bundle({"question": question, "configs": materials}, previous_materials=previous)
+                    assessment = check_goals(goals, sources, previous_materials=previous)
+                    statuses = [check["status"] for check in assessment["checks"]]
+                    self.assertEqual(statuses.count("passed"), expected_passes)
+                    self.assertEqual(statuses.count("failed"), 8 - expected_passes)
+                    for check in assessment["checks"]:
+                        self.assertTrue(check["evidence"], check)
+                        for ref in check["evidence"]:
+                            self.assertEqual(sources[ref["source_id"]]["lines"][ref["line"] - 1], ref["quote"])
+                    previous = materials
 
     def test_real_source_mode_requires_proof_for_missing_route(self):
         case, files = fixture(False)
