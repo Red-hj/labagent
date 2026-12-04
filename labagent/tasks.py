@@ -45,6 +45,7 @@ class Tasks:
         task_id = task_id or uuid.uuid4().hex
         clean = deepcopy(payload)
         clean.pop("personal_memory", None)
+        clean.pop("_room_material_versions", None)
         if "learning" in clean:
             clean["learning"] = {"level": clean["learning"].get("level", 1)}
         with self.store.connect() as db:

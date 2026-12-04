@@ -469,6 +469,7 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length).decode("utf-8-sig"))
             if not isinstance(payload, dict):
                 raise ValueError("请求必须为 JSON 对象")
+            payload.pop("_room_material_versions", None)
             if path in ("/api/account/register", "/api/account/login"):
                 user, token = self.server.personal.authenticate(payload, register=path.endswith("/register"), client=self.client_address[0])
                 return self.reply({"user": user}, cookie=token)
@@ -684,7 +685,8 @@ class Handler(BaseHTTPRequestHandler):
         history = self.store.history(payload["session_id"]) if payload.get("session_id") else None
         result["material_changes"] = compare_materials(
             history["attempts"][-1]["input"].get("configs", {}) if history else None, payload["configs"])
-        saved = self.store.save(payload, result, owner=owner)
+        versions = payload.pop("_room_material_versions", None)
+        saved = self.store.save(payload, result, owner=owner, room_material_versions=versions)
         self.server.rooms.record_diagnosis(payload, saved)
         if user:
             self.server.personal.remember_issue(user["id"], payload, saved)

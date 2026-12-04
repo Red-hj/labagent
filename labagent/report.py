@@ -22,6 +22,22 @@ def _operation_location(event):
     return f"{clean(event['material'])} 第{event['line']}行"
 
 
+def _room_material_rows(attempts):
+    rows, previous = [], {}
+    for number, attempt in enumerate(attempts, 1):
+        materials = attempt["result"].get("room_material_versions")
+        if materials is None:
+            continue
+        for name, entry in materials.items():
+            if entry != previous.get(name):
+                rows.append(f"| {number} | {clean(name)} | {clean(entry['author'])} | {entry['revision']} |")
+        previous = materials
+    if not rows:
+        return []
+    return ["", "## 协作材料版本", "", "按诊断轮次记录本次使用的新增或更新材料。", "",
+            "| 轮次 | 材料 | 提交人 | 文件版本 |", "| --- | --- | --- | --- |", *rows]
+
+
 def generate_report(history):
     latest = history["attempts"][-1]
     result, payload = latest["result"], latest["input"]
@@ -107,6 +123,7 @@ def generate_report(history):
             rows.append(f"| {number} | {clean(model.get('model', '未配置'))} | {clean(model['status'])} | {clean(tools)} | {model.get('elapsed_ms', '—')} |")
         model = result.get("llm", {})
         rows += ["", "本次模型补充：", "", clean(model.get("text") or model.get("message", "本次未调用模型"))]
+    rows += _room_material_rows(history["attempts"])
     rows += ["", "## 执行步骤", ""]
     for step in result["trace"]:
         rows.append(f"- {step['step']}. {clean(step['component'])}：{clean(step['action'])}")
@@ -347,6 +364,7 @@ def generate_open_report(history):
             if "chunk_id" in doc:
                 rows.append(f"  - 版本 {clean(doc.get('version'))}；第{doc['line_start']}～{doc['line_end']}行；正文 SHA256 {doc['content_hash']}")
                 rows.append("  - 保存的原文片段：" + clean(doc["content"]))
+    rows += _room_material_rows(attempts)
     changes = [(number, item) for number, attempt in enumerate(attempts, 1)
                for item in attempt["result"].get("material_changes", {}).get("items", [])]
     if changes:

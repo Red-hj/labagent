@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -6,6 +7,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from unittest.mock import patch
 
 from labagent.demos import network_access_demo
 from labagent.investigation import source_bundle, execute_tool
@@ -14,6 +16,8 @@ from labagent.report import generate_report
 from labagent.rooms import Rooms, RoomConflict
 from labagent.server import create_server
 from labagent.store import Store
+from test_experiment_goals import call as model_call
+from test_investigation import ENV
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -255,6 +259,19 @@ class RoomTests(unittest.TestCase):
         self.rooms.record_diagnosis(payload, {"session_id": "b" * 32})
         self.assertEqual(self.rooms.get(first["id"])["session"]["session_id"], "a" * 32)
 
+    def test_new_media_changes_shared_revision_but_resubmission_does_not(self):
+        prior = self.edit("甲", "R1.cfg", "共享配置")
+        original = {"room_id": prior["id"], "room_revision": prior["revision"], "room_actor": "甲"}
+        update = {"actor": "乙", "member_id": "b", "action": "materials", "recordings": ["a" * 32]}
+        revised = self.rooms.update(prior["id"], update)
+        self.assertEqual(revised["revision"], prior["revision"] + 1)
+        with self.assertRaises(RoomConflict):
+            self.rooms.prepare_diagnosis(original)
+        same = self.rooms.update(prior["id"], update)
+        self.assertEqual(same["revision"], revised["revision"])
+        ready = self.rooms.prepare_diagnosis({**original, "room_revision": revised["revision"]})
+        self.assertEqual(ready["recordings"], update["recordings"])
+
     def test_unchanged_question_does_not_block_independent_material_update(self):
         value = self.rooms.update(self.room["id"], {"actor": "甲", "member_id": "a", "action": "materials", "question": "访问服务器", "base_question": ""})
         value = self.edit("乙", "R2.cfg", "设备配置")
@@ -311,6 +328,93 @@ class WorkspaceApiTests(unittest.TestCase):
         self.assertEqual(history["attempts"][0]["input"]["room_actor"], "甲")
         with self.assertRaises(HTTPError) as caught: self.call(path, update)
         self.assertEqual(caught.exception.code, 409)
+
+
+    def test_room_ospf_handoff_keeps_original_material_versions_in_report(self):
+        room = self.call("/api/rooms", {"name": "双人复测", "actor": "甲"})
+        room_path = "/api/rooms/" + room["id"]
+        captures = ROOT / "data/team_cases/lab_02/map_materials"
+        requirements = [
+            ("reachability", "PC1", "192.168.20.10", "", "PC1 必须 Ping 通 192.168.20.10。"),
+            ("reachability", "PC2", "192.168.10.10", "", "PC2 必须 Ping 通 192.168.10.10。"),
+            ("route_protocol", "R1", "192.168.20.0/24", "OSPF", "R1 必须通过 OSPF 学习 192.168.20.0/24。"),
+            ("route_protocol", "R2", "192.168.10.0/24", "OSPF", "R2 必须通过 OSPF 学习 192.168.10.0/24。"),
+        ]
+        instructions = "\n".join(goal[-1] for goal in requirements)
+        goals = [{"id": f"{kind}:{device}", "title": quote, "kind": kind, "device": device, "target": target,
+                  "expected": expected, "instruction": {"source_id": "config:1", "line": line, "quote": quote}}
+                 for line, (kind, device, target, expected, quote) in enumerate(requirements, 1)]
+
+        def materials(phase):
+            return {"实验说明.txt": instructions, **{
+                path.name: path.read_text(encoding="utf-8") for path in sorted((captures / phase).iterdir())}}
+
+        baseline, repaired = materials("fault"), materials("repaired")
+
+        def publish(actor, materials, revisions):
+            return self.call(room_path, {"actor": actor, "member_id": actor, "action": "materials", "patches": [
+                {"name": name, "content": content, "base_revision": revisions.get(name, 0)}
+                for name, content in materials.items()]})
+
+        def diagnose(actor, shared, healthy):
+            checks = (
+                ("read_source", {"source_id": "config:1", "start_line": 1, "end_line": len(goals)}),
+                ("check_experiment_goals", {} if healthy else {"goals": goals}),
+                ("check_submitted_pings", {}),
+                ("explain_network_path", {"source": "PC1", "target": "192.168.20.10"}),
+                ("submit_hypotheses", {"summary": "复测完成" if healthy else "待修复互联链路",
+                    "hypotheses": [], "evidence_requests": [],
+                    "outcome": "observations_passed" if healthy else "investigating",
+                    "verification_targets": ["192.168.20.10", "192.168.10.10"]}),
+            )
+
+            def complete(messages, **_kwargs):
+                number = sum(message["role"] == "tool" for message in messages)
+                return model_call(*checks[number])
+
+            request = {"diagnostic_mode": "open_network", "question": "核对双向 OSPF 实验", "use_llm": True,
+                       "room_id": room["id"], "room_actor": actor, "room_revision": shared["revision"],
+                       "_room_material_versions": {"伪造.log": {"author": "丙", "revision": 99}}}
+            if healthy:
+                request["interaction"] = {"type": "verify", "message": "请核对队友补交的 OSPF 复测。"}
+            with patch.dict(os.environ, ENV), patch("labagent.investigation.chat_completion", side_effect=complete):
+                return self.call("/api/diagnose", request)
+
+        first_snapshot = publish("甲", baseline, {})
+        first = diagnose("甲", first_snapshot, False)
+        self.assertNotEqual(first["status"], "verified_from_observations")
+        path = next(tool["result"] for tool in first["llm"]["tool_trace"] if tool["tool"] == "explain_network_path")
+        self.assertEqual((path["status"], path["path"]), ("failed", ["PC1", "R1"]))
+        task = self.call(room_path, {"actor": "甲", "member_id": "甲", "action": "task",
+                                    "title": "修复后复测路由与 Ping", "assignee": "乙"})["tasks"][0]
+        changed = {name: value for name, value in repaired.items() if value != baseline.get(name)}
+        after = publish("乙", changed, first_snapshot["versions"])
+        completed = self.call(room_path, {"actor": "乙", "member_id": "乙", "action": "complete", "task_id": task["id"]})
+        self.assertTrue(completed["tasks"][0]["done"])
+        second = diagnose("甲", after, True)
+        self.assertEqual(second["session_id"], first["session_id"])
+        self.assertEqual(second["status"], "verified_from_observations")
+        self.assertEqual([item["status"] for item in second["investigation"]["goal_assessment"]["checks"]], ["passed"] * 4)
+        path = next(tool["result"] for tool in second["llm"]["tool_trace"] if tool["tool"] == "explain_network_path")
+        self.assertEqual((path["status"], path["path"]), ("passed", ["PC1", "R1", "R2", "PC2"]))
+        for step in path["steps"]:
+            for ref in step["evidence"]:
+                self.assertEqual(repaired[ref["device"]].splitlines()[ref["line"] - 1], ref["quote"])
+        publish("丙", {"R1-run.log": repaired["R1-run.log"] + "\n后续采集待确认"}, after["versions"])
+        session = "/api/sessions/" + first["session_id"]
+        reopened = self.call(session + "?room=" + room["id"])
+        self.assertEqual(len(reopened["attempts"]), 2)
+        self.assertEqual(reopened["attempts"][-1]["input"]["configs"]["R1-run.log"], repaired["R1-run.log"])
+        with self.assertRaises(HTTPError) as denied:
+            self.call(session + "/report")
+        self.assertEqual(denied.exception.code, 404)
+        report = self.call(session + "/report?room=" + room["id"])["markdown"]
+        self.assertIn("## 网络路径核对", report)
+        self.assertIn("## 实验目标逐项核对", report)
+        self.assertIn("| 1 | R1-run.log | 甲 | 1 |", report)
+        self.assertIn("| 2 | R1-run.log | 乙 | 2 |", report)
+        self.assertNotIn("后续采集待确认", report)
+        self.assertNotIn("伪造.log", report)
 
 
 if __name__ == "__main__": unittest.main()

@@ -30,19 +30,22 @@ class Store:
         finally:
             database.close()
 
-    def save(self, payload, result, *, owner=None):
+    def save(self, payload, result, *, owner=None, room_material_versions=None):
         if result.get("mode") == "open_network" and result.get("source_manifest"):
             payload = {**payload, "configs": ordered_materials(payload["configs"], result["source_manifest"])}
         if "learning" in payload:
             # A solution grant must never enter history, exports or shared rooms.
             payload = {**payload, "learning": {"level": payload["learning"].get("level", 1)}}
         session_id = payload.get("session_id") or result.get("workflow", {}).get("thread_id") or uuid.uuid4().hex
+        stored_result = {key: value for key, value in result.items() if key != "dialogue"}
+        if room_material_versions is not None:
+            stored_result["room_material_versions"] = room_material_versions
         with self.connect() as db:
             if payload.get("session_id") and not db.execute("SELECT 1 FROM attempts WHERE session_id=?", (session_id,)).fetchone():
                 raise ValueError("会话不存在，请开始新实验")
             db.execute("INSERT INTO attempts(session_id, created_at, payload, result) VALUES (?, ?, ?, ?)",
                        (session_id, result["created_at"], json.dumps(payload, ensure_ascii=False),
-                        json.dumps({key: value for key, value in result.items() if key != "dialogue"}, ensure_ascii=False)))
+                        json.dumps(stored_result, ensure_ascii=False)))
             if owner and not payload.get("session_id"):
                 db.execute("INSERT OR IGNORE INTO personal_resources VALUES ('session',?,?)", (session_id, owner))
         history = self.history(session_id)
