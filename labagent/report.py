@@ -234,7 +234,8 @@ def generate_open_report(history):
             "案例来源：" + ("预置演示案例" if payload.get("evidence_kind") == "demo" else "用户提交"),
             "", "## 实验目标", "", clean(goal), "", "## 最终结论", "", conclusion]
     closed_attempt = latest
-    if not goal_review:
+    if not goal_review and not (result["status"] == "needs_information"
+                                and result.get("llm", {}).get("guidance_source") == "experiment_evidence"):
         closed_attempt = next((attempt for attempt in reversed(attempts) if attempt["result"]["status"] == result["status"]
                                and attempt["result"].get("investigation", {}).get("summary")
                                and attempt["input"].get("interaction", {}).get("type") != "ask"), latest)

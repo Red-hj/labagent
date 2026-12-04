@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 from labagent.agentarts_client import AgentArtsError
 from labagent.cloud_workflow import CloudWorkflow
 from labagent.material_service import MaterialService, SessionNotFound
+from labagent.model import ModelError
 from labagent.report import generate_report
 from labagent.store import Store
 from test_investigation import ROOT, ENV, stages, completion
@@ -224,6 +225,50 @@ class SessionRecoveryTests(unittest.TestCase):
         self.assertEqual(final["investigation"]["goal_assessment"]["status"], "passed")
         self.assertEqual(final["status"], "verified_from_observations")
         self.assertEqual(len(self.store.history(first["session_id"])["attempts"]), 3)
+
+    def test_raw_ping_regression_reopens_verified_session_during_model_outage(self):
+        self.completion = scripted_completion(0)
+        first = self.run_round(goal_payload(0))
+        self.completion = scripted_completion(2)
+        repaired = {**goal_payload(2), "session_id": first["session_id"],
+                    "interaction": {"type": "verify", "message": "核对修复后的运行输出。"}}
+        verified = self.run_round(repaired)
+        self.assertEqual(verified["status"], "verified_from_observations")
+
+        self.completion = Mock(side_effect=ModelError("provider_unavailable"))
+        for report in ("我刚在 R1 ping 10.3.3.3，发送5个，收到0个。",
+                       "<R2>ping 10.3.3.3\n5 packets transmitted, 0 received"):
+            with self.subTest(report=report):
+                unrelated = self.run_round({**repaired, "interaction": {"type": "ask", "message": report}})
+                self.assertEqual(unrelated["status"], "verified_from_observations")
+        self.now += 301
+        failed_output = "<R1>ping 10.3.3.3\n5 packets transmitted, 0 received"
+        failed = self.run_round({**repaired, "interaction": {"type": "ask", "message": failed_output}})
+        self.assertTrue(failed["agentarts"]["session_recovered"])
+        self.assertTrue(failed["workflow"]["paused"])
+        self.assertEqual(failed["status"], "needs_information")
+        self.assertEqual(failed["llm"]["model_status"], "unavailable")
+        self.assertNotIn("verification", failed["investigation"])
+        check = failed["investigation"]["goal_assessment"]["checks"][0]
+        self.assertEqual(check["status"], "failed")
+        self.assertEqual(check["evidence"][-1]["quote"], failed_output.splitlines()[-1])
+        self.assertEqual(failed["conversation"][-1]["user"], failed_output)
+        report = generate_report(self.store.history(first["session_id"]))
+        self.assertIn("当前结论：继续排查", report)
+        self.assertIn("## 最终结论\n\n继续排查\n\nR1：" + check["detail"], report)
+        self.assertIn(check["evidence"][-1]["quote"], report)
+
+        self.now += 301
+        followup = self.run_round({**repaired, "interaction": {"type": "ask", "message": "接下来查什么？"}})
+        self.assertEqual(followup["status"], "needs_information")
+        check = followup["investigation"]["goal_assessment"]["checks"][0]
+        self.assertEqual(check["status"], "failed")
+        self.assertTrue(check["evidence"][0]["source_id"].startswith("message:"))
+
+        self.completion = scripted_completion(2)
+        verified_again = self.run_round({**repaired, "interaction": {
+            "type": "verify", "message": repaired["configs"]["R1-运行.log"]}})
+        self.assertEqual(verified_again["status"], "verified_from_observations")
 
     def test_guided_ospf_followup_survives_tool_limit_retest_and_report(self):
         def guided_model(stage):

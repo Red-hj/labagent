@@ -168,11 +168,15 @@ def assess_goals(context, sources, seen, payload, previous_materials):
     return assessment
 
 
-def _current_neighbor_checks(assessment, sources, goal_ids):
-    return {check["id"]: check for check in assessment.get("checks", []) if check["id"] in goal_ids
-            and any(ref["source_id"] == "message:current"
-                    or sources.get(ref["source_id"], {}).get("kind") == "submitted_command_output"
-                    for ref in check["evidence"])}
+def _current_goal_checks(assessment, sources, prior_passes, previous_materials):
+    fresh_sources = {"message:current"}
+    for source_id, source in sources.items():
+        if (source["kind"] == "submitted_command_output" or source.get("collected")
+                or (source["kind"] in {"submitted_material", "screenshot_ocr"} and previous_materials is not None
+                    and previous_materials.get(source["device"]) != source["text"])):
+            fresh_sources.add(source_id)
+    return [check for check in assessment.get("checks", []) if check["id"] in prior_passes
+            and any(ref["source_id"] in fresh_sources for ref in check["evidence"])]
 
 
 def merge_investigation_state(analysis, model, payload, sources, previous, previous_materials, engine_state, *, goal_checks=True, comparison_reply=False):
@@ -185,11 +189,12 @@ def merge_investigation_state(analysis, model, payload, sources, previous, previ
     if not saved_assessment and goal_checks and (saved_criteria or prior_assessment.get("review_required")):
         saved_assessment = assess_goals(prior_assessment, sources, set(), payload, previous_materials)
     assessment = analysis.get("goal_assessment") or saved_assessment or {}
-    prior_passes = {check["id"] for check in prior_assessment.get("checks", [])
-                    if check["kind"] == "ospf_neighbor" and check["status"] == "passed"}
-    fresh_neighbors = _current_neighbor_checks(assessment, sources, prior_passes) if previous_closed and prior_passes else {}
+    prior_passes = {check["id"] for check in prior_assessment.get("checks", []) if check["status"] == "passed"}
+    fresh_checks = _current_goal_checks(assessment, sources, prior_passes, previous_materials) if previous_closed else []
+    fresh_neighbors = {check["id"]: check for check in fresh_checks if check["kind"] == "ospf_neighbor"}
     reopened = [check for check in fresh_neighbors.values() if check["status"] != "passed"]
-    if not analysis and preserve_resolution and not reopened:
+    regressions = [check for check in fresh_checks if check["kind"] != "ospf_neighbor" and check["status"] == "failed"]
+    if not analysis and preserve_resolution and not (reopened or regressions):
         analysis = dict(previous)
         if fresh_neighbors:
             checks = [fresh_neighbors.get(check["id"], check) for check in prior_assessment["checks"]]
@@ -198,12 +203,26 @@ def merge_investigation_state(analysis, model, payload, sources, previous, previ
         analysis = {"goal_assessment": saved_assessment, "experiment_goal": (previous or {}).get("experiment_goal", ""),
                     "verification_targets": (previous or {}).get("verification_targets", []),
                     "summary": model.get("message", "本轮分析尚未完成。"), "outcome": "investigating"}
-    if reopened and not comparison_reply and not payload.get("learning"):
+    if reopened and not regressions and not comparison_reply and not payload.get("learning"):
         detail = " ".join(check["detail"] for check in reopened)
         analysis.update(outcome="goals_pending", goal_assessment=assessment, summary=detail, reply=detail,
                         evidence_requests=[check["request"] for check in reopened])
         analysis.pop("verification", None)
         analysis.pop("resolution_summary", None)
+    if regressions and not comparison_reply and not payload.get("learning"):
+        failed_checks = regressions + reopened
+        needs_evidence_reply = model["status"] != "ok" or analysis.get("outcome") in RESOLVED_OUTCOMES
+        if needs_evidence_reply:
+            detail = " ".join(f"{check['device']}：{check['detail']}" if check["device"] else check["detail"]
+                              for check in failed_checks)
+            analysis.update(summary=detail, reply=detail, outcome="investigating")
+        analysis["goal_assessment"] = assessment
+        if not analysis.get("evidence_requests"):
+            analysis["evidence_requests"] = [check["request"] for check in failed_checks[:6]]
+        analysis.pop("verification", None)
+        analysis.pop("resolution_summary", None)
+        if model["status"] != "ok":
+            model.update(status="ok", model_status=model["status"], guidance_source="experiment_evidence")
     if analysis:
         if assessment.get("review_required"):
             analysis["goal_assessment"] = assessment
@@ -212,7 +231,7 @@ def merge_investigation_state(analysis, model, payload, sources, previous, previ
                                if tool["tool"] == "check_submitted_pings" and tool["status"] == "ok" for row in tool["result"]["pings"])
         goal_pending = analysis.get("goal_assessment", {}).get("checks", [])
         goal_failure = any(item["status"] == "failed" for item in goal_pending)
-        if (preserve_resolution and not current_failure and not goal_failure
+        if (preserve_resolution and not current_failure and not goal_failure and not regressions
                 and analysis.get("outcome") not in RESOLVED_OUTCOMES | {"goals_pending"}):
             analysis["outcome"] = previous["outcome"]
             analysis["verification"] = previous["verification"]
