@@ -18,7 +18,6 @@ from labagent.classroom import CONFIG, DEFAULT, INTERFACES, PEERS, ROUTES
 from labagent.device_console import ConsoleError, probe_connectivity
 from labagent.mcp_client import LabMCPTools
 from labagent.server import create_server
-from labagent.workspace_archive import WorkspaceArchive
 from scripts.connect_lab import Website, WatchCollector, configure_console, execute_job
 
 PING = "ping -c 5 10.2.2.2"

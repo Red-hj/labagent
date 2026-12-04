@@ -272,12 +272,15 @@ class Classroom:
         report = inspect_history({"history": source}, full=True)
         if not report["events"]:
             raise ValueError("没有找到带设备提示符的终端命令")
+        recorded_changes = {entry["event_id"] for entry in report["changes"]}
         observed, changes, verified = set(), 0, 0
         for event in report["events"]:
-            device, command = event["device"], event["command"].casefold()
-            if event["status"] == "returned" and command.startswith("display "):
+            if event["status"] != "returned":
+                continue
+            device = event["device"]
+            if event["category"] in {"inspect", "test"}:
                 observed.add(device)
-            if event["status"] == "returned" and re.match(r"(?:undo |no )?(?:network |ip |area |shutdown\b|ospf enable )", command):
+            if event["category"] == "configure" or event["id"] in recorded_changes:
                 changes += 1
                 verified += device in observed
                 observed.discard(device)

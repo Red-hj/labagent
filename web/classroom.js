@@ -75,7 +75,7 @@ function renderEvidence(container, snapshot, goal) {
   const captures = snapshot?.captures || [];
   const refs = (snapshot?.checks || []).filter((check) => !goal || check.id === goal.id)
     .flatMap((check) => check.evidence);
-  const excerpts = refs.map((ref) => `${ref.device} · 第 ${ref.line} 行  ${ref.quote}`).join("\n");
+  const excerpts = refs.map((ref) => evidenceLine(snapshot, ref)).join("\n");
   const children = excerpts ? [element("pre", excerpts)] : [];
   for (const capture of captures) {
     const item = element("details");
@@ -87,6 +87,17 @@ function renderEvidence(container, snapshot, goal) {
   }
   container.replaceChildren(...children);
   if (!children.length) container.append(element("p", "等待设备输出。"));
+}
+
+function evidenceLine(snapshot, ref) {
+  const command = snapshot?.captures.find((capture) => capture.source_id === ref.source_id)?.command;
+  return [ref.device, command, `第 ${ref.line} 行  ${ref.quote}`].filter(Boolean).join(" · ");
+}
+
+function timelineLine(event) {
+  const status = event.status === "error" ? (event.recovered ? "报错后重试通过" : event.error) :
+    event.status === "returned" ? "收到回显" : "已输入";
+  return [event.time_label, event.device, event.view_label, event.command, status].join(" · ");
 }
 
 async function fetchHint(level) {
@@ -110,10 +121,10 @@ function reportLines(record, name) {
     `最终分数 ${record.teacher_score ?? record.grade.score ?? "待采集"}`, record.feedback, "", "## 设备验收"];
   for (const check of record.snapshot?.checks || []) {
     lines.push("", `### ${check.title} · ${statusText[check.status]}`, check.detail);
-    for (const ref of check.evidence) lines.push(`- ${ref.device} 第 ${ref.line} 行  ${ref.quote}`);
+    for (const ref of check.evidence) lines.push("- " + evidenceLine(record.snapshot, ref));
   }
   if (record.history) lines.push("", "## 终端操作记录", `命令 ${record.history.event_count} 项，未恢复报错 ${record.history.unresolved_error_count} 项。`,
-    ...record.history.events.map((event) => `- ${event.device}  ${event.command}  ${event.status}`));
+    ...record.history.events.map((event) => "- " + timelineLine(event)));
   return lines.join("\n");
 }
 
@@ -293,7 +304,7 @@ async function refreshDetail(reset = false) {
     const timeline = element("details");
     timeline.append(element("summary", "终端命令时间线"));
     timeline.append(record.history
-      ? element("pre", record.history.events.map((event) => `${event.device} · ${event.command} · ${event.status}`).join("\n"))
+      ? element("pre", record.history.events.map(timelineLine).join("\n"))
       : element("p", "等待学生提交终端操作记录。"));
     el("detail-evidence").replaceChildren(topology, evidence, timeline);
   }
