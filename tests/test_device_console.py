@@ -16,7 +16,7 @@ from unittest.mock import patch
 from labagent.device_console import (ConsoleError, DEFAULT_COMMANDS, MAX_OUTPUT,
     TelnetStream, read_command, terminal_text, validate_devices)
 from labagent.lab_bridge import LabBridge
-from labagent.mcp_client import LabMCPTools
+from labagent.mcp_client import LabMCPTools, MCPError
 from scripts.connect_lab import configure_console, execute_job, main
 from scripts.device_mcp import serve
 
@@ -143,8 +143,11 @@ class SetupTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.config = Path(self.temp.name) / "console.json"
 
-    def configure(self, port=2000):
-        with patch("builtins.input", side_effect=["R1", "", str(port), ""]), redirect_stdout(StringIO()):
+    def configure(self, port=2000, *, second_device=False):
+        answers = ["R1", "", str(port)]
+        if second_device:
+            answers += ["R2", "", str(port)]
+        with patch("builtins.input", side_effect=[*answers, ""]), redirect_stdout(StringIO()):
             configure_console(self.config)
 
     def test_wizard_generates_working_stdio_catalog_without_needing_an_external_server(self):
@@ -203,20 +206,25 @@ class SetupTests(unittest.TestCase):
         class Peer(socketserver.BaseRequestHandler):
             def handle(peer):
                 peer.request.settimeout(4)
-                peer.request.sendall(b"\xff\xfb\x01<R1>")
+                prompt = peer.server.prompt
+                peer.request.sendall(b"\xff\xfb\x01" + prompt)
                 data = bytearray()
                 while b"\n" not in data:
-                    data.extend(peer.request.recv(4096))
+                    chunk = peer.request.recv(4096)
+                    if not chunk:
+                        return
+                    data.extend(chunk)
                 captured.append(bytes(data))
-                peer.request.sendall(COMMAND.encode() + b"\r\n" + OUTPUT.encode() + b"\r\n<R1>")
+                peer.request.sendall(COMMAND.encode() + b"\r\n" + OUTPUT.encode() + b"\r\n" + prompt)
         try:
             server = socketserver.TCPServer(("127.0.0.1", 0), Peer)
         except PermissionError as error:
             self.skipTest("Local TCP listening is blocked by this execution environment: " + str(error))
+        server.prompt = b"<R1>"
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            self.configure(server.server_address[1])
+            self.configure(server.server_address[1], second_device=True)
             with LabMCPTools(self.config) as lab:
                 bridge = LabBridge()
                 paired = bridge.create("owner", "console test")
@@ -232,6 +240,14 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(observed["device"], "R1")
                 self.assertEqual(observed["text"], OUTPUT)
                 self.assertEqual(sum(message.count(COMMAND.encode()) for message in captured), 1)
+                for wrong in (b"<r2>", b"[R2-GigabitEthernet0/0/0]"):
+                    with self.subTest(prompt=wrong):
+                        server.prompt = wrong
+                        with self.assertRaises(MCPError):
+                            lab.execute("lab_console_r1", {"command": COMMAND})
+                        self.assertEqual(len(captured), 1)
+                server.prompt = b"<Huawei>"
+                self.assertEqual(lab.execute("lab_console_r1", {"command": COMMAND})["text"], OUTPUT)
         finally:
             server.shutdown()
             server.server_close()

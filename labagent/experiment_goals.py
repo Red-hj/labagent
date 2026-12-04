@@ -13,7 +13,7 @@ from .connectivity import IP, parse_ping_records
 from .runtime_parser import (FRR_NEIGHBOR_COMMAND, FRR_NEIGHBOR_HEADER, FRR_ROUTE_LEGEND, LINUX_ROUTE_COMMAND, LINUX_ROUTE_ROW,
                              FRR_NEIGHBOR_COMMANDS, FRR_NEIGHBOR_JSON_COMMAND, OSPF_NEIGHBOR_STATES,
                              parse_frr_neighbors, parse_frr_routes, parse_linux_routes, parse_neighbors,
-                             parse_routes, select_route_records)
+                             parse_routes, select_route_records, zero_vrp_peer_lines)
 from .operation_history import TIME, prompt_info
 from .parser import area_id, interface_id, ospf_bindings, parse_config
 
@@ -709,6 +709,11 @@ def _ospf_neighbor(goal, blocks):
                     lines.extend(sorted({peers[0]["line"], peers[-1]["line"]}))
                 evidence = [citation(block, number) for number in lines]
                 return "failed", f"{device} 的完整 FRRouting OSPF 邻居表中没有 Router ID {router_id}。", evidence
+            if (command == "display ospf peer" and not peers
+                    and not OUTPUT_EXCERPT.search(text) and not OUTPUT_EXCERPT.search(block["material"])
+                    and (lines := zero_vrp_peer_lines(text))):
+                evidence = [citation(block, number) for number in lines[:3]]
+                return "failed", f"{device} 当前没有 OSPF 邻居，未达到 Router ID {router_id} 为 {expected} 的要求。", evidence
             line = (frr_table["header_line"] if frr_table is not None else
                     next((number for number, row in enumerate(block["lines"], 1) if row.strip()), None))
             return "needs_evidence", missing, [citation(block, line)] if line is not None else []

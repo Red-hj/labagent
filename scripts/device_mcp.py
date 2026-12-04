@@ -53,7 +53,8 @@ def serve(devices, incoming, outgoing):
                 send(request_id, error={"code": -32602, "message": "Choose a configured device and command"})
                 continue
             try:
-                text = read_command(devices[args["target"]], args["command"])
+                target = args["target"]
+                text = read_command(devices[target], args["command"], target=target, lab_devices=devices)
                 send(request_id, result={"content": [{"type": "text", "text": text}]})
             except ConsoleError as error:
                 send(request_id, result={"isError": True, "content": [{"type": "text", "text": str(error)}]})
