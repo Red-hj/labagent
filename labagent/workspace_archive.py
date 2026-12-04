@@ -173,6 +173,8 @@ class WorkspaceArchive:
                             restore_personal_tables(source, target)
                             from .tasks import restore_task_tables
                             restore_task_tables(source, target)
+                            from .classroom import restore_classroom_tables
+                            restore_classroom_tables(source, target)
                     except Exception:
                         for target, original in reversed(moved):
                             target.rename(original)
@@ -215,6 +217,8 @@ class WorkspaceArchive:
             restore_personal_tables(source, target)
             from .tasks import restore_task_tables
             restore_task_tables(source, target)
+            from .classroom import restore_classroom_tables
+            restore_classroom_tables(source, target)
         for path in (folder / "recordings").glob("*"):
             status = json.loads((path / "status.json").read_text(encoding="utf-8"))
             if not isinstance(status, dict):

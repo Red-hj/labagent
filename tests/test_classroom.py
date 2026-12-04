@@ -1,0 +1,185 @@
+"""Exercise live acceptance across TCP console, stdio MCP, HTTP and SQLite."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, redirect_stdout
+from http.cookiejar import CookieJar
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import socketserver
+import tempfile
+import threading
+import unittest
+from urllib.error import HTTPError
+from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
+from unittest.mock import patch
+
+from labagent.classroom import CONFIG, DEFAULT, INTERFACES, PEERS, ROUTES
+from labagent.device_console import ConsoleError, probe_connectivity
+from labagent.mcp_client import LabMCPTools
+from labagent.server import create_server
+from labagent.workspace_archive import WorkspaceArchive
+from scripts.connect_lab import Website, WatchCollector, configure_console, execute_job
+
+PING = "ping -c 5 10.2.2.2"
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class VRPConsole(socketserver.BaseRequestHandler):
+    def handle(self):
+        self.request.settimeout(2)
+        prompt = f"<{self.server.device}>".encode()
+        self.request.sendall(prompt)
+        with self.request.makefile("rb") as stream:
+            command = stream.readline().strip().decode("ascii")
+        self.server.commands.append(command)
+        output = self.server.outputs[command]
+        self.request.sendall(command.encode() + b"\r\n" + output.encode() + b"\r\n" + prompt)
+
+
+def run_server(stack, server):
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    stack.callback(server.server_close)
+    stack.callback(thread.join, 4)
+    stack.callback(server.shutdown)
+
+
+def client(url):
+    opener = build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()))
+
+    def call(path, data=None, *, status=200):
+        request = Request(url + path, data=json.dumps(data).encode() if data is not None else None,
+                          headers={"Content-Type": "application/json"})
+        try:
+            response = opener.open(request, timeout=10)
+        except HTTPError as error:
+            response = error
+        with response:
+            if response.status != status:
+                raise AssertionError(f"{path}: {response.status}, {response.read().decode()}")
+            if "json" in response.headers.get("Content-Type", ""):
+                return json.load(response)
+            return response.read().decode()
+    return call
+
+
+def console_outputs(area, protocol, received):
+    peer = (" Area 0.0.0.0 interface 10.12.0.1\n Router ID: 2.2.2.2 Address: 10.12.0.2\n"
+            " State: Full\n Dead timer due in 36 sec")
+    return {
+        "R1": {PEERS: peer, ROUTES: "Route Flags: R - relay, D - download to fib\n"
+               "Routing Tables: Public\nDestinations : 1        Routes : 1\n"
+               f"Destination/Mask Proto Pre Cost Flags NextHop Interface\n10.2.2.2/32 {protocol} 10 2 D 10.12.0.2 GigabitEthernet0/0/0",
+               PING: f"PING 10.2.2.2: 56 data bytes\nReply time=2 ms\n5 packet(s) transmitted\n{received} packet(s) received",
+               INTERFACES: "GigabitEthernet0/0/0 10.12.0.1/24 up up"},
+        "R2": {PEERS: peer, INTERFACES: "GigabitEthernet0/0/0 10.12.0.2/24 up up",
+               CONFIG: f"#\nsysname R2\n#\ninterface GigabitEthernet0/0/0\n ip address 10.12.0.2 255.255.255.0\n"
+               f" ospf enable 1 area {area}\n#\nlocal-user test password cipher test-fixture\nreturn"},
+    }
+
+
+class ClassroomTests(unittest.TestCase):
+    def test_ping_rejects_non_whitelisted_destination_and_parameter_changes_before_connecting(self):
+        device = {"host": "127.0.0.1", "port": 2000, "ping_targets": ["10.2.2.2"]}
+        for bad in ("ping -c 99 10.2.2.2", "ping -c 5 10.2.2.3", PING + "\nsave"):
+            with patch("labagent.device_console.socket.create_connection") as connection:
+                with self.assertRaises(ConsoleError):
+                    probe_connectivity(device, bad)
+                connection.assert_not_called()
+
+    def test_assignment_live_transition_hints_and_teacher_grading(self):
+        with ExitStack() as stack:
+            tmp_parent = ROOT / "runtime/tests"
+            tmp_parent.mkdir(parents=True, exist_ok=True)
+            temp = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=tmp_parent)))
+            site = create_server(0, temp / "state.sqlite3", diagnosis_backend="local")
+            run_server(stack, site)
+            url = f"http://127.0.0.1:{site.server_port}"
+            student, teacher, other = [client(url) for _ in range(3)]
+            teacher_user = teacher("/api/account/register", {"username": "teacher", "password": "teacher-test-password"})["user"]
+            student_user = student("/api/account/register", {"username": "student", "password": "student-test-password"})["user"]
+            other("/api/account/register", {"username": "another", "password": "another-test-password"})
+            stack.enter_context(patch.dict(os.environ, {"LABAGENT_TEACHER_IDS": teacher_user["id"],
+                "LABAGENT_SOLUTION_CODE": "sample-code", "LABAGENT_LEARNING_KEY": "test-signing-key"}))
+            self.assertIn('id="assignment-form"', teacher("/teacher"))
+            self.assertIn('id="watch-button"', student("/live-lab"))
+            student("/api/classroom/create", {"assignment": DEFAULT}, status=403)
+            assignment = teacher("/api/classroom/create", {"assignment": DEFAULT}, status=201)
+            code = assignment["code"]
+            self.assertNotIn("solution", assignment["assignment"]["goals"][0])
+            student("/api/classroom/join", {"code": code})
+            other("/api/classroom/student?code=" + code, status=403)
+            other("/api/classroom/monitor?code=" + code, status=403)
+            student("/api/classroom/hint", {"code": code, "goal": "1", "level": 3}, status=403)
+            self.assertEqual(student("/api/classroom/hint", {"code": code, "goal": "1", "level": 2})["level"], 2)
+            student("/api/learning/unlock", {"code": "sample-code"})
+            self.assertIn("ospf enable 1 area 0", student("/api/classroom/hint", {"code": code, "goal": "1", "level": 3})["text"])
+
+            consoles = {}
+            for device, outputs in console_outputs(1, "Static", 5).items():
+                console = socketserver.TCPServer(("127.0.0.1", 0), VRPConsole)
+                console.device, console.outputs, console.commands = device, outputs, []
+                consoles[device] = console
+                run_server(stack, console)
+            config = temp / "mcp-ensp.json"
+            answers = [value for device, console in consoles.items() for value in
+                (device, "", str(console.server_address[1]), "10.2.2.2" if device == "R1" else "")]
+            with patch("builtins.input", side_effect=[*answers, ""]), redirect_stdout(StringIO()):
+                configure_console(config)
+            lab = stack.enter_context(LabMCPTools(config))
+            website = Website(url)
+            pair = student("/api/lab/bridge", {"name": "测试电脑"}, status=201)
+            devices = {name: binding["device"] for name, (_, binding) in lab.bindings.items()}
+            website.token = website.post("/api/lab/agent/claim", {"code": pair["code"], "tools": lab.tools,
+                "watch_devices": devices})["token"]
+            student("/api/classroom/watch", {"code": code, "enabled": True})
+            watch = website.post("/api/lab/agent/poll", {"watch": None, "sampling": True})["watch"]
+            collector = WatchCollector(lab, website)
+
+            def sample():
+                collector.next_sample = 0
+                for _ in watch["checks"]:
+                    collector.update(watch)
+                return student("/api/classroom/student?code=" + code)
+
+            first = sample()
+            self.assertEqual(first["grade"]["passed"], 2)
+            self.assertEqual([check["status"] for check in first["snapshot"]["checks"]], ["failed", "passed", "failed", "passed"])
+            self.assertIn("R1", {node["id"] for node in first["snapshot"]["topology"]["nodes"]})
+            self.assertIn(["R1", "R2"], [[edge["source"], edge["target"]] for edge in first["snapshot"]["topology"]["edges"]])
+            self.assertNotIn("test-fixture", json.dumps(first))
+            self.assertEqual(consoles["R1"].commands.count(PING), 1)
+            consoles["R1"].outputs[PEERS] = consoles["R1"].outputs[PEERS].replace("36 sec", "32 sec")
+            consoles["R1"].outputs[PING] = consoles["R1"].outputs[PING].replace("2 ms", "8 ms")
+            self.assertEqual(sample()["snapshot"]["updated_at"], first["snapshot"]["updated_at"])
+
+            with ThreadPoolExecutor(1) as worker:
+                result = worker.submit(student, "/api/classroom/check", {"code": code, "goal": "1"})
+                poll = website.post("/api/lab/agent/poll", {"watch": watch["id"]})
+                self.assertTrue(execute_job(lab, website, poll["job"]))
+                self.assertIn("ospf enable 1 area 1", result.result()["text"])
+
+            for device, outputs in console_outputs(0, "OSPF", 5).items():
+                consoles[device].outputs = outputs
+            fixed = sample()
+            self.assertEqual(fixed["grade"]["passed"], 4)
+            self.assertEqual(fixed["grade"]["result"], 60)
+            self.assertEqual(fixed["grade"]["autonomy"], 22.5)
+            self.assertTrue(all(check["evidence"] for check in fixed["snapshot"]["checks"]))
+            board = teacher("/api/classroom/monitor?code=" + code)
+            self.assertEqual(board["students"][0]["grade"]["passed"], 4)
+            self.assertTrue(board["students"][0]["active"])
+            student("/api/classroom/history", {"code": code, "text": "<R2>display ip interface brief\nGE0/0/0 up\n[R2-GigabitEthernet0/0/0]ospf enable 1 area 0\nOK"})
+            teacher("/api/classroom/review", {"code": code, "student": student_user["id"], "score": 95, "feedback": "邻居和路由已验证"})
+            self.assertEqual(student("/api/classroom/student?code=" + code)["teacher_score"], 95)
+
+            student("/api/classroom/watch", {"code": code, "enabled": False})
+            self.assertFalse(website.post("/api/lab/agent/watch", {"id": watch["id"], "outputs": []})["received"])
+            self.assertFalse(teacher("/api/classroom/monitor?code=" + code)["students"][0]["active"])
+
+            backup = stack.enter_context(site.workspace.export())
+            restored = create_server(0, temp / "restored" / "state.sqlite3", diagnosis_backend="local")
+            stack.callback(restored.server_close)
+            restored.workspace.restore(backup)
+            self.assertEqual(restored.classroom.student(student_user["id"], code)["teacher_score"], 95)

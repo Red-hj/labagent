@@ -7,7 +7,16 @@ import sys
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from labagent.device_console import ConsoleError, load_devices, read_command
+from labagent.device_console import ConsoleError, load_devices, ping_commands, probe_connectivity, read_command
+
+
+def observation_tool(name, description, targets, commands):
+    return {"name": name, "description": description,
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+        "inputSchema": {"type": "object", "properties": {
+            "target": {"type": "string", "enum": list(targets)},
+            "command": {"type": "string", "enum": list(dict.fromkeys(commands))}},
+            "required": ["target", "command"], "additionalProperties": False}}
 
 
 def serve(devices, incoming, outgoing):
@@ -38,23 +47,24 @@ def serve(devices, incoming, outgoing):
         elif not ready:
             send(request_id, error={"code": -32000, "message": "Initialize first"})
         elif method == "tools/list":
-            commands = list(dict.fromkeys(cmd for spec in devices.values() for cmd in spec["commands"]))
-            send(request_id, result={"tools": [{"name": "device_exec",
-                "description": "读取已配置的 Huawei VRP 实验设备控制台输出",
-                "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
-                "inputSchema": {"type": "object", "properties": {
-                    "target": {"type": "string", "enum": list(devices)},
-                    "command": {"type": "string", "enum": commands}},
-                    "required": ["target", "command"], "additionalProperties": False}}]})
+            tools = [observation_tool("device_exec", "读取 Huawei VRP 实验设备控制台输出", devices,
+                     (cmd for spec in devices.values() for cmd in spec["commands"]))]
+            probes = {name: ping_commands(spec) for name, spec in devices.items() if ping_commands(spec)}
+            if probes:
+                tools.append(observation_tool("device_ping", "向已配置的实验目标发送五个 Ping 包", probes,
+                             (cmd for commands in probes.values() for cmd in commands)))
+            send(request_id, result={"tools": tools})
         elif method == "tools/call":
             params = request.get("params")
             args = params.get("arguments") if isinstance(params, dict) else None
-            if not isinstance(params, dict) or params.get("name") != "device_exec" or not isinstance(args, dict) or set(args) != {"target", "command"} or not isinstance(args["target"], str) or args["target"] not in devices or not isinstance(args["command"], str):
+            name = params.get("name") if isinstance(params, dict) else None
+            if name not in ("device_exec", "device_ping") or not isinstance(args, dict) or set(args) != {"target", "command"} or not isinstance(args["target"], str) or args["target"] not in devices or not isinstance(args["command"], str):
                 send(request_id, error={"code": -32602, "message": "Choose a configured device and command"})
                 continue
             try:
                 target = args["target"]
-                text = read_command(devices[target], args["command"], target=target, lab_devices=devices)
+                read = probe_connectivity if name == "device_ping" else read_command
+                text = read(devices[target], args["command"], target=target, lab_devices=devices)
                 send(request_id, result={"content": [{"type": "text", "text": text}]})
             except ConsoleError as error:
                 send(request_id, result={"isError": True, "content": [{"type": "text", "text": str(error)}]})

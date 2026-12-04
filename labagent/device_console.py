@@ -3,6 +3,7 @@
 The console transport follows RFC 854. Device addresses and command choices stay
 in local configuration; this module never accepts a target address from a model.
 """
+from ipaddress import IPv4Address
 import json
 from pathlib import Path
 import re
@@ -49,7 +50,20 @@ def validate_devices(settings):
                 not isinstance(cmd, str) or cmd != cmd.strip() or not re.fullmatch(
                     r"display [A-Za-z0-9][A-Za-z0-9 _./:-]{0,190}", cmd) for cmd in commands):
             raise ConsoleError("请配置单条 display 检查命令，例如 display ip interface brief。")
+        destinations = spec.get("ping_targets", [])
+        if not isinstance(destinations, list) or len(destinations) > 30:
+            raise ConsoleError("每台设备最多配置 30 个实验 Ping 目标。")
+        try:
+            if any(not isinstance(address, str) for address in destinations):
+                raise ValueError()
+            addresses = [IPv4Address(address) for address in destinations]
+            if any(address.is_unspecified or address.is_multicast or int(address) == 0xffffffff for address in addresses):
+                raise ValueError()
+        except ValueError:
+            raise ConsoleError("请使用明确的单播 IPv4 地址作为实验 Ping 目标。") from None
         normalized[name] = {"host": host, "port": port, "commands": list(dict.fromkeys(commands))}
+        if addresses:
+            normalized[name]["ping_targets"] = list(dict.fromkeys(map(str, addresses)))
     return normalized
 
 
@@ -166,6 +180,20 @@ def _read_prompt(connection, stream, deadline, *, prompt=None):
 def read_command(device, command, *, timeout=18, target=None, lab_devices=()):
     if command not in device["commands"]:
         raise ConsoleError("本台设备未开放这个检查命令。")
+    return _read_console(device, command, timeout=timeout, target=target, lab_devices=lab_devices)
+
+
+def ping_commands(device):
+    return ["ping -c 5 " + address for address in device.get("ping_targets", [])]
+
+
+def probe_connectivity(device, command, *, target=None, lab_devices=()):
+    if command not in ping_commands(device):
+        raise ConsoleError("请选择本台设备已配置的实验 Ping 目标。")
+    return _read_console(device, command, timeout=18, target=target, lab_devices=lab_devices)
+
+
+def _read_console(device, command, *, timeout, target, lab_devices):
     deadline = time.monotonic() + timeout
     try:
         with socket.create_connection((device["host"], device["port"]), timeout=timeout) as connection:

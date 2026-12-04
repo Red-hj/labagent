@@ -14,16 +14,7 @@ from .operation_history import inspect_history, prompt_info
 from .connectivity import host_literals
 from .diagnostic_planner import normalize_check_command
 from .runtime_parser import FRR_NEIGHBOR_COMMANDS, parse_frr_neighbors
-
-SENSITIVE = re.compile(r"authentication|password|passwd|cipher|community|secret|pre-shared|api[_-]?key|authorization|bearer|sk-[a-z0-9]{12,}|BEGIN.*PRIVATE KEY", re.I)
-
-
-def safe_line(text):
-    return "[敏感内容已省略]" if SENSITIVE.search(text) else text
-
-
-def safe_text(text):
-    return "\n".join(safe_line(line) for line in text.splitlines())
+from .observation_text import SENSITIVE, safe_line, safe_text
 
 
 def safe_value(value):

@@ -3,6 +3,7 @@ import argparse
 import getpass
 import json
 from pathlib import Path
+import re
 import sys
 import time
 from urllib.error import HTTPError, URLError
@@ -13,7 +14,8 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from labagent.mcp_client import LabMCPTools, MCPError, NoRedirect
-from labagent.device_console import ConsoleError
+from labagent.device_console import ConsoleError, ping_commands
+from labagent.observation_text import observation_state, safe_text
 
 
 class Website:
@@ -65,6 +67,43 @@ def execute_job(lab, website, job):
     return True
 
 
+class WatchCollector:
+    """Sample one check at a time so browser requests can run between checks."""
+    def __init__(self, lab, website):
+        self.lab, self.website = lab, website
+        self.watch_id, self.next_sample, self.previous = None, 0, None
+        self.results = []
+
+    def update(self, watch):
+        watch_id = watch["id"] if watch else None
+        if self.watch_id != watch_id:
+            self.watch_id, self.next_sample, self.previous = watch_id, 0, None
+            self.results = []
+        if not watch or time.monotonic() < self.next_sample:
+            return
+        checks = watch["checks"]
+        check = checks[len(self.results)]
+        try:
+            result = self.lab.execute(check["tool"], check["arguments"])
+            text = safe_text(result["text"])
+            value = text if len(text.encode()) <= 24_000 else None
+        except (MCPError, ValueError, KeyError):
+            value = None
+        self.results.append(value)
+        if len(self.results) < len(checks):
+            return
+        state = [None if value is None else observation_state(item["arguments"]["command"], value)
+                 for item, value in zip(checks, self.results)]
+        try:
+            if state != self.previous:
+                reply = self.website.post("/api/lab/agent/watch", {"id": watch_id, "outputs": self.results})
+                if reply.get("received"):
+                    self.previous = state
+        finally:
+            self.results = []
+            self.next_sample = time.monotonic() + 8
+
+
 def configure_console(path):
     from labagent.device_console import validate_devices
     path = path.resolve()
@@ -88,16 +127,28 @@ def configure_console(path):
             raise MCPError("请填写模拟器中的实际控制台端口数字。") from None
         if name in devices:
             raise MCPError("设备名称重复，请给每台设备使用不同名称。")
-        devices[name] = {"host": host, "port": port}
+        destinations = input("实验 Ping 目标 IPv4（空格分隔，直接回车跳过）：").split()
+        devices[name] = {"host": host, "port": port, "ping_targets": destinations}
         # Validate each entry before generating either file.
         validate_devices({"devices": devices})
     normalized = validate_devices({"devices": devices})
     spec = {"command": sys.executable, "args": ["-B", "scripts/device_mcp.py",
         devices_path.relative_to(ROOT).as_posix()], "cwd": ".", "timeout": 25, "tools": {}}
-    for name, device in normalized.items():
+    aliases = set(name.lower() for name in normalized)
+    for index, (name, device) in enumerate(normalized.items(), 1):
         spec["tools"][name.lower()] = {"name": "device_exec", "effect": "observe", "device": name,
             "description": f"读取实验设备 {name} 的接口、路由、邻居与配置输出",
             "arguments": {"target": name}, "choices": {"command": device["commands"]}}
+        if commands := ping_commands(device):
+            alias = "ping_" + name.lower()
+            if len(alias) > 25 or alias in aliases:
+                alias = f"ping_{index}"
+                while alias in aliases:
+                    alias += "_"
+            aliases.add(alias)
+            spec["tools"][alias] = {"name": "device_ping", "effect": "observe", "device": name,
+                "description": f"从 {name} 向已配置的实验目标发送五个 Ping 包",
+                "arguments": {"target": name}, "choices": {"command": commands}}
     path.parent.mkdir(parents=True, exist_ok=True)
     with devices_path.open("x", encoding="utf-8") as target:
         json.dump({"devices": normalized}, target, ensure_ascii=False, indent=2)
@@ -155,17 +206,22 @@ def main():
             website = Website(args.site)
             print("请在网站登录个人账号，打开‘连接我的实验电脑’生成连接码。", flush=True)
             code = getpass.getpass("连接码（输入隐藏）：").strip()
-            grant = website.post("/api/lab/agent/claim", {"code": code, "tools": lab.tools})
+            devices = {name: binding.get("device", server) for name, (server, binding) in lab.bindings.items()}
+            devices = {tool: name for tool, name in devices.items()
+                       if isinstance(name, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,39}", name)}
+            grant = website.post("/api/lab/agent/claim", {"code": code, "tools": lab.tools, "watch_devices": devices})
             code = ""
             token = grant.get("token")
             if not isinstance(token, str) or not token:
                 raise MCPError("网站未返回有效连接令牌，请确认网站版本后重新配对")
             website.token = token
+            watch = WatchCollector(lab, website)
             print("已连接。回到网页选择检查；Ctrl+C停止。最长8小时，网站重启后须重新配对。", flush=True)
             failures = 0
             while True:
                 try:
-                    job = website.post("/api/lab/agent/poll", {}).get("job")
+                    reply = website.post("/api/lab/agent/poll", {"watch": watch.watch_id, "sampling": bool(watch.results)})
+                    job = reply.get("job")
                     if job:
                         print("正在读取一次设备输出…", flush=True)
                         try:
@@ -173,6 +229,10 @@ def main():
                             print("输出已送回网页。" if success else "设备检查失败，请检查本地MCP或设备状态。", flush=True)
                         except (ConnectionError, MCPError):
                             print("本次输出未送达，未重复执行命令；请在网页手动重试。", flush=True)
+                    try:
+                        watch.update(reply.get("watch"))
+                    except MCPError:
+                        print("实时设备快照暂未送达，下轮会重新核对。", flush=True)
                     failures = 0
                 except ConnectionError:
                     failures += 1
