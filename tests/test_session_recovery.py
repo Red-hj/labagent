@@ -316,6 +316,56 @@ class SessionRecoveryTests(unittest.TestCase):
         self.assertEqual(changed["investigation"]["learning"]["stage"], "observe")
         self.assertNotEqual(changed["status"], "verified_from_observations")
 
+    def test_guided_step_reviews_single_check_and_keeps_explicit_rubric(self):
+        question = "按实验说明排查R1到10.3.3.3的访问，并核对OSPF要求。"
+        request = {**goal_payload(0), "question": question, "learning": {"level": 1}}
+        multiple = ("在R1上执行 display ip routing-table（或 display ip routing-table protocol ospf），"
+                    "同时补一份R3的完整配置（display current-configuration）。")
+        self.completion = Mock(side_effect=[
+            call("submit_learning_step", learning_step(stage="observe", action=multiple)),
+            call("submit_learning_step", learning_step(stage="observe", action="在 R1 执行 display ip routing-table。")),
+        ])
+        initial = self.run_round(request)
+        self.assertEqual(self.completion.call_count, 2)
+        self.assertEqual([entry["status"] for entry in initial["llm"]["tool_trace"]], ["rejected", "ok"])
+        self.assertIn("只保留一条", initial["llm"]["tool_trace"][0]["result"]["error"])
+        assessment = initial["investigation"]["goal_assessment"]
+        self.assertEqual([goal["kind"] for goal in assessment["criteria"]],
+                         ["reachability", "route_protocol", "config_absent"])
+        requirement = request["configs"]["实验说明.txt"].splitlines()
+        self.assertEqual([goal["instruction"]["quote"] for goal in assessment["criteria"]], requirement[:3])
+
+        self.completion = Mock(return_value=call("submit_learning_step", learning_step(stage="completed")))
+        session_id = initial["session_id"]
+        text = "R1 完整路由表里只有直连路由"
+        followup = self.run_round({**request, "session_id": session_id, "interaction": {"type": "ask", "message": text}})
+        self.assertEqual(followup["llm"]["guidance_source"], "experiment_evidence")
+        guidance = followup["investigation"]["learning"]
+        self.assertIn("在 R3 执行 display ospf interface", guidance["action"])
+        self.assertEqual(guidance["evidence"][0]["quote"], text)
+        self.assertEqual(guidance["evidence"][0]["source_id"], "message:current")
+        self.assertTrue(any(ref["device"] == "R1-运行.log" for ref in guidance["evidence"]))
+
+        self.completion.reset_mock()
+        verified = self.run_round({**goal_payload(2), "question": question, "learning": {"level": 1},
+                                   "session_id": session_id, "interaction": {"type": "verify", "message": "已调整 OSPF，请核对新结果。"}})
+        self.completion.assert_not_called()
+        self.assertEqual(verified["investigation"]["goal_assessment"]["status"], "passed")
+        self.assertEqual(verified["status"], "verified_from_observations")
+
+    def test_unknown_or_mismatched_requirement_prevents_partial_rubric(self):
+        for question, addition in (
+            ("按说明完成OSPF实验", "\n要求：维护窗口内不得中断语音业务。"),
+            ("按实验说明排查R1到10.4.4.4的访问，并核对OSPF要求。", ""),
+        ):
+            with self.subTest(question=question, addition=addition):
+                request = {**goal_payload(0), "question": question, "learning": {"level": 1}}
+                request["configs"]["实验说明.txt"] += addition
+                self.completion = Mock(return_value=call("submit_learning_step", learning_step(stage="observe")))
+                result = self.run_round(request)
+                self.assertFalse(result["investigation"].get("goal_assessment"))
+                self.assertEqual(result["llm"]["status"], "ok")
+
     def test_user_reported_completion_survives_recovery_and_conceptual_question(self):
         first = self.initial()
         self.completion = reported

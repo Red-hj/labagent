@@ -19,7 +19,8 @@ from .experiment_state import experiment_context, summarize_experiment
 from .progress import emit_progress, ToolProgress
 from .experiment_goals import (GOAL_TOOL, ROUTE_TOOL, area_instruction_supports_goal, validate_goal_fields,
                                check_goals, check_route_selection, checked_frr_area_repair, complete_config, evidence_blocks,
-                               explicit_area_goals, is_config_block, mark_stale_runtime_materials, neighbor_instruction_supports_goal,
+                               declared_ospf_goals, explicit_area_goals, is_config_block, mark_stale_runtime_materials,
+                               neighbor_instruction_supports_goal,
                                ospf_loopback_followup, pending_ospf_loopback_evidence, runtime_evidence_blocks, submitted_pings)
 from .diagnostic_planner import PLAN_TOOL, validate_plan
 from .operation_history import HISTORY_TOOL, inspect_history, model_history
@@ -538,9 +539,13 @@ def _run_investigator(payload, sources, previous=None, completion=None, *, conve
         nonlocal outcome, pending_learning, pending_item
         try:
             emit_progress("learning_review", "正在核对提示级别、原文依据和当前步骤…")
-            assessment = assess_goals(diagnostic_context, sources, seen, payload, previous_materials)
+            declared = declared_ospf_goals(sources) if goal_checks and not diagnostic_context["criteria"] else []
+            context = {**diagnostic_context, "criteria": declared} if declared else diagnostic_context
+            assessment = assess_goals(context, sources, seen, payload, previous_materials)
             observation = _review_learning(pending_learning, active_learning, assessment, sources, seen,
                                            payload, previous_materials)
+            if declared:
+                diagnostic_context["criteria"] = declared
             if (guided_followup and (previous or {}).get("outcome") == "observations_passed"
                     and observation["outcome"] != "observations_passed" and assessment.get("status") == "passed"
                     and _same_goal_instructions(assessment, sources, previous_materials)):
