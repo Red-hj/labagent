@@ -153,10 +153,15 @@ def covered_current_route_request(request, missing_routes):
 
 
 def assess_goals(context, sources, seen, payload, previous_materials):
-    if context.get("goal_checks_disabled") or not (context.get("criteria") or explicit_area_goals(sources)):
+    if context.get("goal_checks_disabled"):
+        return {}
+    criteria = context.get("criteria", [])
+    if not criteria and context.get("review_required"):
+        return {"review_required": True, "criteria": [], "checks": [], "status": "in_progress"}
+    if not (criteria or explicit_area_goals(sources)):
         return {}
     same_materials = payload["configs"] == previous_materials
-    assessment = check_goals(context.get("criteria", []), sources, include_history=same_materials,
+    assessment = check_goals(criteria, sources, include_history=same_materials,
                              previous_materials=previous_materials)
     for check in assessment["checks"]:
         seen.update((item["source_id"], item["line"]) for item in check["evidence"])
@@ -177,9 +182,8 @@ def merge_investigation_state(analysis, model, payload, sources, previous, previ
     prior_assessment = (previous or {}).get("goal_assessment", {})
     saved_criteria = prior_assessment.get("criteria", [])
     saved_assessment = engine_state.get("goal_assessment")
-    if not saved_assessment and goal_checks and saved_criteria:
-        saved_assessment = check_goals(saved_criteria, sources, include_history=same_materials,
-                                       previous_materials=previous_materials)
+    if not saved_assessment and goal_checks and (saved_criteria or prior_assessment.get("review_required")):
+        saved_assessment = assess_goals(prior_assessment, sources, set(), payload, previous_materials)
     assessment = analysis.get("goal_assessment") or saved_assessment or {}
     prior_passes = {check["id"] for check in prior_assessment.get("checks", [])
                     if check["kind"] == "ospf_neighbor" and check["status"] == "passed"}
@@ -201,6 +205,8 @@ def merge_investigation_state(analysis, model, payload, sources, previous, previ
         analysis.pop("verification", None)
         analysis.pop("resolution_summary", None)
     if analysis:
+        if assessment.get("review_required"):
+            analysis["goal_assessment"] = assessment
         current_failure = any(citation["source_id"] == "message:current" for item in analysis.get("hypotheses", []) for citation in item["evidence"])
         current_failure |= any(row["source_id"] == "message:current" and not row["passed"] for tool in model["tool_trace"]
                                if tool["tool"] == "check_submitted_pings" and tool["status"] == "ok" for row in tool["result"]["pings"])
@@ -235,10 +241,13 @@ def finalize_submission(result, context, assessment, sources, payload, previous_
         result["goal_assessment"] = assessment
         result["verification_targets"] = list(dict.fromkeys(result["verification_targets"] + [goal["target"] for goal in context["criteria"] if goal["kind"] == "reachability"]))
         pending = [item for item in assessment["checks"] if item["kind"] != "reachability" and item["status"] != "passed"]
-        if result["outcome"] == "user_reported_resolved" and pending:
+        if result["outcome"] == "user_reported_resolved" and (pending or assessment.get("review_required")):
             result["outcome"] = "goals_pending"
             result["evidence_requests"] = [item["request"] for item in pending]
-            result["summary"] = result["reply"] = "访问恢复反馈已记录。实验目标还需完成：" + "；".join(item["detail"] for item in pending)
+            if assessment.get("review_required"):
+                result["summary"] = result["reply"] = "访问恢复反馈已记录。实验要求已变更，需按本轮说明重新核对。"
+            else:
+                result["summary"] = result["reply"] = "访问恢复反馈已记录。实验目标还需完成：" + "；".join(item["detail"] for item in pending)
     if context.get("plan") and not route_table_answer:
         result["diagnostic_plan"] = context["plan"]
         selected = context["plan"]["selected"]

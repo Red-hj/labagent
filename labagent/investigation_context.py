@@ -175,6 +175,8 @@ def prepare_investigation(payload, sources, previous=None, *, conversation=None,
             "experiment_goal": safe_text((previous or {}).get("experiment_goal", "")), "previous_outcome": (previous or {}).get("outcome"),
             "verification_targets": (previous or {}).get("verification_targets", []),
             "saved_goals": (previous or {}).get("goal_assessment", {}).get("criteria", []),
+            **({"goal_review": "实验要求已变更。请读取本轮实验说明并重新建立全部明确的目标。"}
+               if (previous or {}).get("goal_assessment", {}).get("review_required") else {}),
             "previous_plan": safe_value((previous or {}).get("diagnostic_plan", {})),
             "experiment_state": safe_value(state),
             "operation_history": {"event_count": inspect_history(sources)["event_count"], "tool": "inspect_operation_timeline"},

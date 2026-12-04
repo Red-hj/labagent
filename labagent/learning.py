@@ -123,6 +123,8 @@ def validate_step(args, active, cite, context):
         raise ValueError("当前引导只保留一条检查命令。把其他检查留到学生回报后，并写清这一条要观察什么")
     assessment = context.get("goal_assessment", {})
     if args["stage"] == "completed" and assessment.get("status") != "passed":
+        if assessment.get("review_required"):
+            raise ValueError("实验要求已变更，请先读取本轮说明并重新建立目标")
         raise ValueError("还没有本轮实验目标全部通过的证据，请继续引导当前步骤")
     step = {**args, "evidence": evidence, **active}
     reply = "\n\n".join(args[key] for key in ("explanation", "action", "expected_observation", "question"))

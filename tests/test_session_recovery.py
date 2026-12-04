@@ -15,7 +15,7 @@ from labagent.store import Store
 from test_investigation import ROOT, ENV, stages, completion
 from test_mcp_learning import step as learning_step
 from test_resolution import GOAL, FEEDBACK, reported, call
-from test_experiment_goals import payload as goal_payload, scripted_completion
+from test_experiment_goals import goals as ospf_goals, payload as goal_payload, scripted_completion
 
 
 def compare_then_complete(messages):
@@ -352,6 +352,97 @@ class SessionRecoveryTests(unittest.TestCase):
         self.completion.assert_not_called()
         self.assertEqual(verified["investigation"]["goal_assessment"]["status"], "passed")
         self.assertEqual(verified["status"], "verified_from_observations")
+
+    def test_edited_rubric_stays_pending_until_current_goals_are_checked(self):
+        self.completion = lambda _: call("submit_learning_step", learning_step(stage="observe"))
+        initial = self.run_round({**goal_payload(0), "learning": {"level": 1}})
+        original = {**goal_payload(2), "learning": {"level": 1}, "session_id": initial["session_id"],
+                    "interaction": {"type": "verify", "message": "请核对修复结果。"}}
+        verified = self.run_round(original)
+        self.assertEqual(verified["status"], "verified_from_observations")
+
+        revised = {**original, "configs": dict(original["configs"]),
+                   "interaction": {"type": "verify", "message": "实验说明更新了，请重新核对。"}}
+        added = "要求：R2 也必须能访问 10.3.3.3。"
+        revised["configs"]["实验说明.txt"] += "\n" + added
+
+        def tries_old_completion(messages):
+            if not any(message["role"] == "tool" for message in messages):
+                return call("submit_learning_step", learning_step(stage="completed"))
+            return call("submit_learning_step", learning_step(stage="observe"))
+
+        self.completion = tries_old_completion
+        for round_number in range(2):
+            with self.subTest(round=round_number):
+                self.now += 301
+                pending = self.run_round(revised)
+                self.assertTrue(pending["agentarts"]["session_recovered"])
+                self.assertNotEqual(pending["status"], "verified_from_observations")
+                self.assertNotIn("verification", pending["investigation"])
+                assessment = pending["investigation"]["goal_assessment"]
+                self.assertTrue(assessment["review_required"])
+                self.assertEqual(assessment["checks"], [])
+                self.assertEqual([entry["status"] for entry in pending["llm"]["tool_trace"]], ["rejected", "ok"])
+        history = self.store.history(initial["session_id"])
+        self.assertEqual(history["attempts"][1]["result"]["status"], "verified_from_observations")
+        report = generate_report(history)
+        self.assertIn("当前结论：实验要求已变更，待重新核对", report)
+        self.assertIn("| 2 | 3/3 | 0 | 0 |", report)
+        self.assertIn("| 4 | 实验要求已变更，待重新核对 | — | — |", report)
+
+        revised["configs"]["R2-运行.log"] = "<R2>ping 10.3.3.3\n5 packets transmitted, 5 received"
+        goals = [*ospf_goals(), {
+            "id": "r2-reachability", "title": added, "kind": "reachability", "device": "R2", "target": "10.3.3.3",
+            "expected": "", "instruction": {"source_id": "config:1", "line": 6, "quote": added},
+        }]
+
+        def reads_current_rubric(messages):
+            count = sum(message["role"] == "tool" for message in messages)
+            if count == 0:
+                initial_message = next(message["content"] for message in messages if message["role"] == "user")
+                manifest = json.loads(initial_message)["materials"]
+                source_id = next(source["source_id"] for source in manifest if source["device"] == "实验说明.txt")
+                for goal in goals:
+                    goal["instruction"]["source_id"] = source_id
+                return call("read_source", {"source_id": source_id, "start_line": 1, "end_line": 6})
+            if count == 1:
+                return call("check_experiment_goals", {"goals": goals})
+            return call("submit_learning_step", learning_step(stage="completed"))
+
+        self.completion = reads_current_rubric
+        complete = self.run_round(revised)
+        self.assertEqual(complete["session_id"], initial["session_id"])
+        self.assertEqual(complete["status"], "verified_from_observations")
+        self.assertEqual([item["status"] for item in complete["investigation"]["goal_assessment"]["checks"]], ["passed"] * 4)
+        self.assertEqual(complete["investigation"]["goal_assessment"]["criteria"][-1]["instruction"]["quote"], added)
+        report = generate_report(self.store.history(initial["session_id"]))
+        self.assertIn("当前结论：提交的测试输出核验通过", report)
+        self.assertIn("| 5 | 4/4 | 0 | 0 |", report)
+        self.assertIn("实验说明.txt 第6行：" + added, report)
+        self.assertIn("R2-运行.log 第2行：5 packets transmitted, 5 received", report)
+
+    def test_reordering_materials_keeps_goals_but_supplemental_instructions_reopen_them(self):
+        self.completion = Mock(return_value=call("submit_learning_step", learning_step(stage="observe")))
+        initial = self.run_round({**goal_payload(0), "learning": {"level": 1}})
+        repaired = {**goal_payload(2), "learning": {"level": 1}, "session_id": initial["session_id"],
+                    "interaction": {"type": "verify", "message": "请核对修复结果。"}}
+        verified = self.run_round(repaired)
+        self.assertEqual(verified["status"], "verified_from_observations")
+        self.completion.reset_mock()
+        reordered = {**repaired, "configs": dict(reversed(list(repaired["configs"].items())))}
+        unchanged = self.run_round(reordered)
+        self.completion.assert_not_called()
+        self.assertEqual(unchanged["status"], "verified_from_observations")
+        checks = unchanged["investigation"]["goal_assessment"]["checks"]
+        material = next(source for source in unchanged["source_manifest"] if source["device"] == "实验说明.txt")
+        self.assertTrue(all(check["instruction"]["source_id"] == material["source_id"] for check in checks))
+
+        supplemental = {**repaired, "configs": {**repaired["configs"], "补充实验要求.txt": "R2 也必须能访问 10.3.3.3。"}}
+        pending = self.run_round(supplemental)
+        self.completion.assert_called_once()
+        self.assertTrue(pending["investigation"]["goal_assessment"]["review_required"])
+        self.assertEqual(pending["status"], "needs_information")
+        self.assertNotIn("verification", pending["investigation"])
 
     def test_unknown_or_mismatched_requirement_prevents_partial_rubric(self):
         for question, addition in (

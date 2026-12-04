@@ -48,6 +48,29 @@ class ResolutionTests(unittest.TestCase):
         self.assertEqual(result["interaction_checks"]["user_report"]["source"], "user_report")
         self.assertNotIn("check_submitted_pings", result["interaction_checks"])
 
+    def test_reported_connectivity_keeps_revised_goals_open(self):
+        payload = deepcopy(self.payload)
+        original = f"实验目标：{GOAL}"
+        payload["configs"]["实验说明.txt"] = original
+        sources, _ = source_bundle(payload)
+        source_id = next(key for key, source in sources.items() if source["device"] == "实验说明.txt")
+        criterion = {"id": "reachability", "title": GOAL, "kind": "reachability", "device": "PC1",
+                     "target": "10.30.0.10", "expected": "",
+                     "instruction": {"source_id": source_id, "device": "实验说明.txt", "line": 1, "quote": original}}
+        previous = {"outcome": "observations_passed", "experiment_goal": GOAL,
+                    "goal_assessment": {"criteria": [criterion], "checks": [], "status": "passed"}}
+        previous_materials = dict(payload["configs"])
+        payload["configs"]["实验说明.txt"] += "\n要求PC2也能访问同一服务器。"
+        payload["interaction"] = {"type": "ask", "message": FEEDBACK}
+
+        with patch.dict("os.environ", ENV):
+            result = investigate(payload, previous, reported, previous_materials=previous_materials)
+
+        self.assertEqual(result["status"], "goals_pending")
+        self.assertTrue(result["investigation"]["goal_assessment"]["review_required"])
+        self.assertIn("访问恢复反馈已记录", result["investigation"]["summary"])
+        self.assertNotIn("resolution_summary", result["investigation"])
+
     def test_chat_raw_ping_replaces_old_uploaded_failure_for_the_same_target(self):
         payload = deepcopy(self.payload)
         payload["configs"] = {"PC1": "Ping 10.30.0.10: 4 packets transmitted, 0 received"}
