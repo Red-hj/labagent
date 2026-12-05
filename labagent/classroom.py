@@ -223,8 +223,11 @@ class Classroom:
     def publish(self, owner, code, checks, outputs):
         snapshot = assess(self.assignment(owner, code), checks, outputs)
         with self.store.connect() as db:
+            # The connector may retry a snapshot when the server's acknowledgement is lost.
             db.execute("INSERT INTO classroom_students(code,student,snapshot) VALUES (?,?,?) "
-                       "ON CONFLICT(code,student) DO UPDATE SET snapshot=excluded.snapshot",
+                       "ON CONFLICT(code,student) DO UPDATE SET snapshot=excluded.snapshot "
+                       "WHERE json_remove(classroom_students.snapshot, '$.updated_at') "
+                       "IS NOT json_remove(excluded.snapshot, '$.updated_at')",
                        (code, owner, json.dumps(snapshot, ensure_ascii=False)))
 
     @staticmethod

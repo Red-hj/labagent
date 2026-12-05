@@ -1,6 +1,7 @@
 """Exercise live acceptance across TCP console, stdio MCP, HTTP and SQLite."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, redirect_stdout
+from datetime import datetime, timezone
 from http.cookiejar import CookieJar
 from io import StringIO
 import json
@@ -14,11 +15,12 @@ from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
 from unittest.mock import Mock, patch
 
-from labagent.classroom import CONFIG, DEFAULT, INTERFACES, PEERS, ROUTES, history_credit
+from labagent.classroom import Classroom, CONFIG, DEFAULT, INTERFACES, PEERS, PRACTICE, ROUTES, history_credit
 from labagent.device_console import ConsoleError, probe_connectivity
 from labagent.mcp_client import LabMCPTools
 from labagent.operation_history import inspect_history
 from labagent.server import create_server
+from labagent.store import Store
 from scripts.connect_lab import Website, WatchCollector, configure_console, execute_job
 
 PING = "ping -c 5 10.2.2.2"
@@ -80,6 +82,31 @@ def console_outputs(area, protocol, received):
 
 
 class ClassroomTests(unittest.TestCase):
+    def test_retried_snapshot_keeps_its_timestamp_until_device_evidence_changes(self):
+        tmp_parent = ROOT / "runtime/tests"
+        tmp_parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=tmp_parent) as directory:
+            classroom = Classroom(Store(Path(directory) / "state.sqlite3"))
+            checks = [{"device": "R2", "arguments": {"command": CONFIG}}]
+            initial = console_outputs(1, "Static", 5)["R2"][CONFIG]
+            repaired = console_outputs(0, "OSPF", 5)["R2"][CONFIG]
+
+            def publish(text, minute):
+                captured_at = datetime(2026, 12, 5, 10, minute, tzinfo=timezone.utc)
+                with patch("labagent.classroom.datetime") as clock:
+                    clock.now.return_value = captured_at
+                    classroom.publish("student", PRACTICE, checks, [text])
+                return classroom.student("student", PRACTICE)["snapshot"]
+
+            first = publish(initial, 1)
+            self.assertEqual(first["checks"][0]["status"], "failed")
+            duplicate = publish(initial, 2)
+            self.assertEqual(duplicate, first)
+            changed = publish(repaired, 3)
+            self.assertEqual(changed["checks"][0]["status"], "passed")
+            self.assertEqual(changed["updated_at"], "2026-12-05T10:03:00+00:00")
+            self.assertEqual(publish(repaired, 4), changed)
+
     def test_watch_retries_the_saved_snapshot_and_discards_it_when_the_task_changes(self):
         lab = Mock()
         lab.execute.return_value = {"text": "State: Full"}
