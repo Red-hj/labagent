@@ -136,6 +136,10 @@ def terminal_text(raw):
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         text = raw.decode("gb18030", errors="replace")
+    return clean_terminal_text(text)
+
+
+def clean_terminal_text(text):
     text = ANSI.sub("", text).replace("\r\n", "\n").replace("\r", "").replace("\x00", "").replace("\x07", "")
     output = []
     for char in text:

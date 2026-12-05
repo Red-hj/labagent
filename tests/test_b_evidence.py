@@ -113,6 +113,28 @@ class BEvidenceTests(unittest.TestCase):
         self.assertTrue(any('PC1' in item and '其他设备提示符' in item for item in result['issues']))
         self.assertEqual(result['pings'], {})
 
+    def test_real_source_keeps_command_scope_and_requires_one_capture_per_file(self):
+        case, files = fixture(False)
+        expected = read_json(LAB / 'expected.json')
+        for router in ('R1', 'R2'):
+            files[f'{router}-routes.txt'] = 'Routing Table : Public\nDestinations : 1 Routes : 1\n' + files[f'{router}-routes.txt']
+        files['PC1-ping.txt'] = 'PC> ping -c 5 192.168.20.10\n' + files['PC1-ping.txt']
+        checked = check_stage(case, expected, files, healthy=False, require_route_evidence=True)
+        self.assertEqual(checked['issues'], [])
+        self.assertIn('PC1-ping.txt', split_terminal('PC1', files['PC1-ping.txt']))
+        for name, prompt, problem in (
+            ('R1-config.txt', '<R1>display current-configuration interface GigabitEthernet0/0/0', '完整输出'),
+            ('R1-ospf.txt', '<R1>display ospf 2 peer', '完整输出'),
+            ('R1-routes.txt', '<R1>display ip routing-table protocol ospf', '完整输出'),
+            ('PC2-ping.txt', 'PC> ping 192.168.20.10', '完整输出'),
+            ('R1-ospf.txt', '<R1>display ospf peer\nTotal number of peer(s): 0\n<R1>display ospf peer', '多次输出'),
+        ):
+            with self.subTest(capture=name, prompt=prompt):
+                incorrect = {**files, name: prompt + '\n' + files[name]}
+                result = check_stage(case, expected, incorrect, healthy=False, require_route_evidence=True)
+                self.assertEqual(result['diagnosis_status'], 'needs_information')
+                self.assertTrue(any(problem in issue for issue in result['issues']), result)
+
     def test_import_reads_windows_terminal_encodings_without_changing_sources(self):
         base = ROOT / 'runtime/tests'
         base.mkdir(parents=True, exist_ok=True)
@@ -124,7 +146,8 @@ class BEvidenceTests(unittest.TestCase):
             terminals = root / 'terminals'
             terminals.mkdir()
             for router, encoding in (('R1', 'gb18030'), ('R2', 'utf-16')):
-                raw = ''.join(f'<{router}>{command}\r\n终端原文\r\n' for command in TERMINAL_COMMANDS).encode(encoding)
+                raw = ''.join(f'\x1b[32m<{router}>\x1b[0m{command}\r\n终端原X\b文\r\n'
+                              for command in TERMINAL_COMMANDS).encode(encoding)
                 (terminals / f'{router}.txt').write_bytes(raw)
             for pc, target in (('PC1', '192.168.20.10'), ('PC2', '192.168.10.10')):
                 (terminals / f'{pc}.txt').write_text(f'PC> ping {target}\n收包统计\n', encoding='utf-8-sig')
@@ -134,6 +157,18 @@ class BEvidenceTests(unittest.TestCase):
                 self.assertEqual((capture / 'before' / f'{router}-config.txt').read_text(encoding='utf-8'),
                                  f'<{router}>display current-configuration\n终端原文\n')
             self.assertEqual({path: path.read_bytes() for path in terminals.iterdir()}, originals)
+
+    def test_malformed_manifest_names_the_invalid_section(self):
+        base = ROOT / 'runtime/tests'
+        base.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=base) as directory:
+            folder = Path(directory)
+            for meta, section in (([], 'record.json'), ({'case_id': 'lab_02', 'stages': None}, 'stages'),
+                                  ({'case_id': 'lab_02', 'stages': {'before': []}}, 'before')):
+                with self.subTest(section=section):
+                    (folder / 'record.json').write_text(json.dumps(meta), encoding='utf-8')
+                    with self.assertRaisesRegex(ValueError, section):
+                        check_capture(folder)
 
     def test_exports_only_checked_capture_and_keeps_phase_materials_separate(self):
         # Use an ephemeral simulation of the real-source file contract, never a shared device record.

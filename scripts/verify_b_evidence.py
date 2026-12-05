@@ -9,6 +9,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from labagent.device_console import clean_terminal_text
 from labagent.engine import diagnose, fingerprint, validate
 from labagent.experiment_goals import check_route_selection, evidence_blocks
 from labagent.investigation import safe_text, source_bundle
@@ -164,12 +165,22 @@ def read_terminal_text(path):
         except UnicodeDecodeError:
             continue
         if '\x00' not in text:
-            return text.replace('\r\n', '\n').replace('\r', '\n')
+            return clean_terminal_text(text.replace('\r\n', '\n').replace('\r', '\n'))
     raise ValueError(f'{path.name} 无法读取，请另存为 UTF-8、带 BOM 的 UTF-16 或 GB18030 文本。')
 
 
+def matches_capture_command(expected, actual):
+    actual = ' '.join(actual.lower().split())
+    if actual == expected:
+        return True
+    if expected.startswith('ping '):
+        target = re.escape(expected.removeprefix('ping '))
+        return bool(re.fullmatch(r'ping -c [1-9][0-9]* ' + target, actual))
+    return False
+
+
 def observation_material(device, command, raw):
-    # Preserve a real prompt (including a filtered command) and supply one for standalone bodies.
+    # Keep a real prompt and supply one for standalone bodies.
     text = safe_text(raw).rstrip()
     lines = text.splitlines()
     is_pc = device in TARGETS
@@ -182,6 +193,10 @@ def observation_material(device, command, raw):
         generic_pc = is_pc and dialect == 'ios' and name.casefold() == 'pc'
         if not generic_pc and name.casefold() != device.casefold():
             raise ValueError(f'{device} 的 {command} 文件包含其他设备提示符，请核对来源。')
+        if not matches_capture_command(command, actual_command):
+            raise ValueError(f'{device} 的采集文件须保留 {command} 的完整输出，当前命令为 {actual_command.strip()}。')
+        if has_command:
+            raise ValueError(f'{device} 的 {command} 文件有多次输出，请保留本阶段对应的一次。')
         if generic_pc:
             lines[index] = f'<{device}>{actual_command.strip()}'
         has_command = True
@@ -192,7 +207,7 @@ def observation_material(device, command, raw):
 
 def split_terminal(device, transcript):
     """Extract named command blocks from one device's saved terminal text."""
-    required = (TERMINAL_COMMANDS if device in ROUTERS else {f'ping {TARGETS[device]}': 'ping'})
+    required = TERMINAL_COMMANDS if device in ROUTERS else {f'ping {TARGETS[device]}': 'ping'}
     blocks = {}
     active, lines = None, []
 
@@ -211,7 +226,7 @@ def split_terminal(device, transcript):
             name, _, _, command, style = info
             # Lab PC consoles may use the generic prompt PC> in each device's own log.
             valid = name.casefold() == device.casefold() or device in TARGETS and style == 'ios' and name.casefold() == 'pc'
-            command = ' '.join(command.lower().split())
+            command = command.strip()
             if not valid and not command:
                 info = None  # A bracketed output label is not a change of device.
         if not info:
@@ -221,7 +236,7 @@ def split_terminal(device, transcript):
         save()
         if not valid:
             raise ValueError(f'{device} 的终端原文包含其他设备命令，请按设备分别保存。')
-        active = required.get(command)
+        active = next((kind for expected, kind in required.items() if matches_capture_command(expected, command)), None)
         lines = [line]
     save()
     missing = [command for command, kind in required.items() if kind not in blocks]
@@ -235,7 +250,7 @@ def import_terminals(folder, phase, terminal_folder):
     if phase not in STAGES:
         raise ValueError('请选择 before 或 after。')
     meta = read_json(folder / 'record.json')
-    if meta.get('case_id') != 'lab_02':
+    if not isinstance(meta, dict) or meta.get('case_id') != 'lab_02':
         raise ValueError('整段终端记录导入当前用于 lab_02。')
     destination = folder / phase
     files = {}
@@ -257,6 +272,8 @@ def import_terminals(folder, phase, terminal_folder):
 
 def check_capture(folder, *, snapshots=None):
     meta = read_json(folder / 'record.json')
+    if not isinstance(meta, dict):
+        raise ValueError('record.json 须为包含采集来源和阶段的对象。')
     case_id = meta.get('case_id')
     if case_id not in CASES:
         raise ValueError('record.json 的 case_id 应为 lab_01 至 lab_05')
@@ -270,8 +287,13 @@ def check_capture(folder, *, snapshots=None):
     fault_expected = read_json(directory / 'expected.json')
     normal_expected = {'status': 'awaiting_verification', 'findings': [], 'unknowns': []}
     times = []
+    stages = meta.get('stages', {})
+    if not isinstance(stages, dict):
+        raise ValueError('record.json 的 stages 须为包含 before 和 after 的对象。')
     for phase in STAGES:
-        stage_meta = meta.get('stages', {}).get(phase, {})
+        stage_meta = stages.get(phase, {})
+        if not isinstance(stage_meta, dict):
+            raise ValueError(f'record.json 的 {phase} 须为包含采集时间和路由表说明的对象。')
         stamp = capture_time(stage_meta.get('captured_at'))
         times.append(stamp)
         if stamp is None:
@@ -392,7 +414,10 @@ def main():
             cli.error(str(error))
         print(f'{args.phase}：已拆分 {count} 份材料。请填写实际采集时间和来源，再运行 check。')
         return 0
-    report = check_capture(folder)
+    try:
+        report = check_capture(folder)
+    except (ValueError, OSError) as error:
+        cli.error(str(error))
     target = folder / 'verification.json'
     target.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     print(f'{report["case_id"]}: {report["status"]} → {target}')
