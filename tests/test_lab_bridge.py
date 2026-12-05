@@ -6,9 +6,12 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
+from labagent.classroom import CONFIG, DEFAULT
 from labagent.lab_bridge import LabBridge
 from labagent.investigation import execute_tool, source_bundle
 from labagent.mcp_client import LabMCPTools, MCPError
@@ -98,6 +101,55 @@ class BridgeTests(unittest.TestCase):
             with self.assertRaises(MCPError): Website(url)
         self.assertEqual(Website("http://127.0.0.1:8765").url, "http://127.0.0.1:8765")
 
+    def test_temporary_site_errors_can_enter_the_connector_retry_path(self):
+        site = Website("http://127.0.0.1:8765")
+        for status, expected in ((408, ConnectionError), (429, ConnectionError),
+                                 (503, ConnectionError), (401, PermissionError), (400, MCPError)):
+            with self.subTest(status=status), patch.object(site.opener, "open",
+                    side_effect=HTTPError(site.url, status, "test response", {}, None)):
+                with self.assertRaises(expected):
+                    site.post("/api/lab/agent/watch", {"id": "watch", "outputs": []})
+
+    def test_slow_snapshot_grading_allows_another_student_and_rechecks_the_active_task(self):
+        tool = TOOL["function"]["name"]
+        check = {"device": "R1", "tool": tool, "arguments": ARGUMENTS}
+
+        def start(owner, scope):
+            pair = self.bridge.create(owner, owner)
+            token = self.bridge.claim(pair["code"], [TOOL], {tool: "R1"})["token"]
+            self.bridge.set_watch(owner, scope, lambda *_: [check])
+            watch = self.bridge.poll_with_watch(token, None, sampling=True)["watch"]
+            return token, watch["id"]
+
+        alice, alice_watch = start("alice", "first")
+        bob, bob_watch = start("bob", "first")
+        started, release = Event(), Event()
+        published = []
+
+        def prepare(owner, scope, checks, values):
+            if owner == "alice":
+                started.set()
+                self.assertTrue(release.wait(5), "timed out waiting to finish grading")
+            return tuple(values)
+
+        def publish(owner, scope, snapshot):
+            published.append((owner, scope, snapshot))
+
+        with ThreadPoolExecutor(2) as worker:
+            slow = worker.submit(self.bridge.receive_watch, alice, alice_watch, ["previous"], prepare, publish)
+            try:
+                self.assertTrue(started.wait(2))
+                other = worker.submit(self.bridge.receive_watch, bob, bob_watch, ["ready"], prepare, publish)
+                self.assertTrue(other.result(timeout=2))
+                switching = worker.submit(self.bridge.set_watch, "alice", "second", lambda *_: [check])
+                switching.result(timeout=2)
+            finally:
+                release.set()
+            self.assertFalse(slow.result(timeout=2))
+        self.assertEqual(published, [("bob", "first", ("ready",))])
+        self.assertFalse(self.bridge.watch_state("alice", "first")["active"])
+        self.assertTrue(self.bridge.watch_state("alice", "second")["active"])
+
 
 class BridgeApiTests(unittest.TestCase):
     def setUp(self):
@@ -129,6 +181,61 @@ class BridgeApiTests(unittest.TestCase):
         head, content = sock.output.getvalue().split(b"\r\n\r\n", 1)
         status, fields = head.split(b"\r\n", 1)
         return int(status.split()[1]), json.loads(content), BytesParser().parsebytes(fields + b"\r\n\r\n")
+
+    def test_classroom_separates_students_and_rejects_wrong_manual_check_provenance(self):
+        teacher, teacher_token = self.server.personal.authenticate(
+            {"username": "teacher", "password": "test-teacher-password"}, register=True)
+        bob, bob_token = self.server.personal.authenticate(
+            {"username": "bob", "password": "test-another-password"}, register=True)
+        teacher_cookie = "labagent_personal=" + teacher_token
+        bob_cookie = "labagent_personal=" + bob_token
+        tool = deepcopy(TOOL)
+        tool["function"]["parameters"]["properties"]["command"]["enum"] = [CONFIG]
+        tool_name = tool["function"]["name"]
+        with patch.dict(os.environ, {"LABAGENT_TEACHER_IDS": teacher["id"]}):
+            status, assignment, _ = self.request("/api/classroom/create", {"assignment": DEFAULT}, cookie=teacher_cookie)
+            self.assertEqual(status, 201)
+            code = assignment["code"]
+
+            def enroll(cookie):
+                self.assertEqual(self.request("/api/classroom/join", {"code": code}, cookie=cookie)[0], 200)
+                _, pair, _ = self.request("/api/lab/bridge", {"name": "课堂电脑"}, cookie=cookie)
+                _, grant, _ = self.request("/api/lab/agent/claim", {"code": pair["code"], "tools": [tool],
+                    "watch_devices": {tool_name: "R2"}}, agent=True)
+                token = grant["token"]
+                self.assertEqual(self.request("/api/classroom/watch", {"code": code, "enabled": True}, cookie=cookie)[0], 200)
+                _, data, _ = self.request("/api/lab/agent/poll", {"watch": None, "sampling": True}, agent=True, token=token)
+                return token, data["watch"]["id"]
+
+            alice, alice_watch = enroll(self.cookie)
+            other, other_watch = enroll(bob_cookie)
+            config = "#\nsysname R2\n#\ninterface GigabitEthernet0/0/0\n ip address 10.12.0.2 255.255.255.0\n ospf enable 1 area {}\n#\nreturn"
+
+            def upload(token, watch_id, area):
+                return self.request("/api/lab/agent/watch", {"id": watch_id, "outputs": [config.format(area)]},
+                                    agent=True, token=token)[1]["received"]
+
+            self.assertFalse(upload(alice, other_watch, 0))
+            self.assertTrue(upload(alice, alice_watch, 1))
+            self.assertTrue(upload(other, other_watch, 0))
+            roster = "/api/classroom/monitor?code=" + code
+            self.assertEqual(self.request(roster, cookie=bob_cookie)[0], 403)
+
+            def scores():
+                _, data, _ = self.request(roster, cookie=teacher_cookie)
+                return {entry["id"]: entry["grade"]["passed"] for entry in data["students"]}
+
+            self.assertEqual(scores(), {self.user["id"]: 0, bob["id"]: 1})
+            self.assertTrue(upload(alice, alice_watch, 0))
+            self.assertEqual(scores(), {self.user["id"]: 1, bob["id"]: 1})
+
+            for device, command in (("R1", CONFIG), ("R2", "display ospf peer")):
+                with self.subTest(device=device, command=command), patch.object(self.server.lab_bridge, "collect",
+                        return_value={"device": device, "command": command, "text": "unrelated response"}):
+                    status, result, _ = self.request("/api/classroom/check", {"code": code, "goal": "1"})
+                self.assertEqual(status, 400)
+                self.assertIn("设备或命令不符", result["error"])
+            self.assertEqual(self.request("/api/classroom/student?code=" + code)[1]["manual"], {})
 
     def test_pair_through_handlers_execute_real_mcp_and_return_materials(self):
         config = self.folder / "mcp.json"

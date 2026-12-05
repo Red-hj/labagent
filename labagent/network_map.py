@@ -10,6 +10,7 @@ from .operation_history import inspect_history
 IP = r"(?:\d{1,3}\.){3}\d{1,3}"
 DEVICE = r"[A-Za-z][A-Za-z0-9_.-]{0,39}"
 LINUX_ADDRESS = re.compile(r"(\S+?)\s+(UP|DOWN|UNKNOWN|LOWERLAYERDOWN|DORMANT)\s+(.*)")
+VRP_ADDRESS = re.compile(r"(\S+)\s+(" + IP + r")/(\d+)\s+(\*?down|up)\s+(?:down|up)\b.*", re.I)
 
 PATH_TOOL = {"type": "function", "function": {
     "name": "explain_network_path",
@@ -90,6 +91,13 @@ def build_map(sources, *, previous_materials=None, include_history=False):
                     ipv4 = re.search(r"(?:^|\s)(" + IP + r")/(\d+)(?:\s|$)", values)
                     if ipv4:
                         address(current, link.split("@", 1)[0], ipv4[1], ipv4[2], ref)
+            if current_output and block["command"] == "display ip interface brief" and (brief := VRP_ADDRESS.fullmatch(text)):
+                name, value, prefix, link = brief.groups()
+                address(current, name, value, prefix, ref)
+                if link.casefold() == "*down":
+                    for entry in current["interfaces"]:
+                        if entry["name"] == name:
+                            entry["shutdown"] = True
             if match := re.match(r"interface\s+(\S+)", text, re.I):
                 iface = match[1]
             elif text in ("#", "!", "return", "quit", "exit"):

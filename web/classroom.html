@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LabAgent · 实时实验</title>
+  <link rel="stylesheet" href="/classroom.css">
+  <script src="/classroom.js" defer></script>
+</head>
+<body>
+  <header class="sitebar">
+    <a class="brand" href="/">LabAgent</a>
+    <nav aria-label="实验导航">
+      <a href="/">诊断工作台</a>
+      <a href="/live-lab">实时实验</a>
+      <a href="/teacher" id="teacher-link" hidden>教师看板</a>
+    </nav>
+  </header>
+  <main>
+    <p id="notice" role="status" aria-live="polite" hidden></p>
+    <section id="student-view" hidden>
+      <div class="page-heading">
+        <div><h1 id="lab-title">实时实验</h1><p id="lab-description"></p></div>
+        <form id="join-form" class="inline">
+          <label class="sr-only" for="join-code">课堂任务码</label>
+          <input id="join-code" placeholder="课堂任务码" maxlength="10" required>
+          <button>加入任务</button>
+        </form>
+      </div>
+      <div class="toolbar">
+        <span id="connection"></span>
+        <a href="/" id="pair-link">连接实验电脑</a>
+        <button id="watch-button" type="button" disabled>开启实时监测</button>
+        <a id="practice-link" href="/live-lab" hidden>返回练习</a>
+      </div>
+      <div class="split">
+        <section class="panel">
+          <div class="section-heading"><h2>实验拓扑</h2><span id="capture-time"></span></div>
+          <div id="topology" class="topology"></div>
+          <h2>实验目标</h2>
+          <div class="progress"><progress id="progress" value="0" max="4"></progress><output id="progress-count"></output></div>
+          <ol id="goals" class="goals"></ol>
+        </section>
+        <section class="panel guidance" aria-labelledby="guidance-title">
+          <h2 id="guidance-title">当前步骤</h2>
+          <h3 id="step-title">等待设备采集</h3>
+          <p id="step-text" aria-live="polite"></p>
+          <div class="step-check" id="step-check" hidden>
+            <code id="step-command"></code>
+            <button id="run-check" type="button">读取设备</button>
+          </div>
+          <pre id="check-output" hidden></pre>
+          <div class="levels" id="levels" hidden>
+            <button type="button" data-level="1">Lv1 方向提示</button>
+            <button type="button" data-level="2">Lv2 细化引导</button>
+            <button type="button" data-level="3">Lv3 教师授权</button>
+          </div>
+          <form id="unlock-form" class="inline" hidden>
+            <label class="sr-only" for="unlock-code">解答授权码</label>
+            <input type="password" id="unlock-code" placeholder="解答授权码" required>
+            <button>验证并查看</button>
+          </form>
+          <h2 class="evidence-heading">设备证据</h2>
+          <div id="evidence"></div>
+        </section>
+      </div>
+      <section class="panel records">
+        <div class="section-heading"><h2>实验记录</h2><button id="student-report" type="button" disabled>下载实验报告</button></div>
+        <p id="student-grade"></p>
+        <details><summary>提交终端操作记录</summary>
+          <form id="history-form">
+            <label for="history-text">粘贴带设备提示符的操作日志</label>
+            <textarea id="history-text" required maxlength="80000" rows="5"></textarea>
+            <button>保存操作记录</button>
+          </form>
+        </details>
+      </section>
+    </section>
+    <section id="teacher-view" hidden>
+      <div class="page-heading"><div><h1>教师看板</h1><p>发布实验任务，查看设备证据、提示使用和得分。</p></div></div>
+      <details class="panel" id="assignment-panel">
+        <summary>发布课堂任务</summary>
+        <form id="assignment-form">
+          <div class="fields">
+            <label>实验名称<input name="title" required maxlength="120"></label>
+            <label>拓扑连线<input name="topology" placeholder="R1 -- R2 -- R3" maxlength="600"></label>
+            <label>提示上限<select name="hint_limit"><option value="1">Lv1 方向提示</option><option value="2" selected>Lv2 细化引导</option><option value="3">Lv3 教师授权</option></select></label>
+          </div>
+          <label>实验说明<textarea name="description" maxlength="2000" rows="3"></textarea></label>
+          <div id="goal-editor"></div>
+          <div class="inline"><button id="add-goal" type="button">添加目标</button><button id="load-example" type="button">载入 OSPF 示例</button><button class="primary">发布任务</button></div>
+        </form>
+      </details>
+      <section class="panel records">
+        <div class="section-heading">
+          <h2>学生进度</h2>
+          <div class="inline">
+            <label class="sr-only" for="assignment-select">选择任务</label><select id="assignment-select"></select>
+            <button id="copy-code" type="button" disabled>复制任务码</button>
+            <button id="export-csv" type="button" disabled>导出成绩</button>
+          </div>
+        </div>
+        <p id="class-progress"></p>
+        <div class="table-scroll">
+          <table><thead><tr><th>学生</th><th>实验电脑</th><th>目标</th><th>卡点</th><th>提示</th><th>结果 / 过程</th><th>总分</th></tr></thead><tbody id="roster"></tbody></table>
+        </div>
+      </section>
+      <section id="student-detail" class="panel records" hidden>
+        <div class="section-heading"><h2 id="detail-heading"></h2><button id="detail-report" type="button">下载实验报告</button></div>
+        <div id="detail-evidence"></div>
+        <form id="review-form">
+          <label>教师评分（留空使用自动评分）<input name="score" type="number" min="0" max="100" step="0.1"></label>
+          <label>评语<textarea name="feedback" rows="3" maxlength="2000"></textarea></label>
+          <button class="primary">保存评价</button>
+        </form>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

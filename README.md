@@ -2,7 +2,7 @@
 
 LabAgent 读取截图、配置、日志和实验说明，结合资料检索与工具检查，帮助团队定位问题、修改配置、补充复测并导出报告。
 
-本轮发布 **v0.25.0**（任务停止与状态恢复、学生端极简界面与交互动效升级）：[在线体验](https://labagent-15yh.onrender.com/) · [下一轮开发任务](docs/后续开发.md)
+公开站已有记录的版本为 **v0.25.0**。初赛候选版已合入主线，实时课堂与教师端在课堂开发分支。[在线体验](https://labagent-15yh.onrender.com/) · [当前开发进度](docs/后续开发.md)
 
 MCP 实验电脑连接入口已部署：在实验电脑运行连接程序，网站选择检查，输出加入当前材料后继续核对。React 对话、材料面板和工具执行状态已接入；AgentArts 支持持续分级引导和云端调用已配对实验电脑。配置与接入范围见[接口说明](docs/接口说明.md#持续实验引导与-mcp)。
 
@@ -26,6 +26,10 @@ MCP 实验电脑连接入口已部署：在实验电脑运行连接程序，网�
 
 接入实验电脑可从网页下载连接包，解压后在 Windows 双击 `connect.cmd`：首次填写 Huawei VRP 设备控制台地址和端口，实际读取接口输出，再输入网页连接码。项目内也可运行 `python scripts/connect_lab.py --setup` 生成配置，`--probe` 实际读取设备，去掉标志后配对。已有 MCP 配置继续兼容。配置方法见[实验电脑连接说明](docs/接口说明.md#内置-huawei-vrp-控制台接入v0211)。
 
+在课堂分支运行网站并配对新版连接器后，打开首页「实时实验」，可直接练习 OSPF 验收或输入课堂任务码。开启监测后，设备配置、接口、邻居和目标证据的变化会更新拓扑与验收进度。要启用连通性验收，在连接器首次配置时填写实验允许的 Ping 目标。
+
+拥有教师权限的账号可在 `/teacher` 发布任务、查看过程与结果、评分及导出。管理员先让教师注册账号，从登录后的 `GET /api/account` 读取账号 `id`，再在服务端 `LABAGENT_TEACHER_IDS` 中配置这些 ID，多个 ID 用逗号分隔。查看 Lv3 参考解答沿用 `LABAGENT_SOLUTION_CODE` 与 `LABAGENT_LEARNING_KEY`。
+
 线上团队访问口令沿用现有配置。网站连接 AgentArts，由云运行时完成材料诊断。账号、记忆和历史实时保存在服务端 SQLite，并自动备份到免费 Supabase 私有存储，空工作区启动时恢复。页面显示“已保存到云端”后的版本可跨部署恢复；尚未同步的修改仍依赖当前实例。配置方法见[持久化接口说明](docs/接口说明.md#免费云端持久化v0191)。手动全站备份仍需独立维护口令，包含账号与记忆，请由维护人员保管。
 
 ## 下一轮分工
@@ -38,10 +42,11 @@ MCP 实验电脑连接入口已部署：在实验电脑运行连接程序，网�
 
 ## 开发资料
 
-开放排查的输入与模型上下文由 `labagent/investigation_context.py` 准备，引用、补证与状态归并由 `labagent/investigation_verification.py` 核对，`labagent/investigation.py` 维护模型与工具调度。P1 检查规划优化当前位于开发分支，发布状态和验证结果见开发任务记录。
+开放排查的输入与模型上下文由 `labagent/investigation_context.py` 准备，引用、补证与状态归并由 `labagent/investigation_verification.py` 核对，`labagent/investigation.py` 维护模型与工具调度。P1 检查规划已合入主线，发布与验证见开发进度。
 
 前端对话组件使用 React 19 + TypeScript，源码在 `frontend/src/`。修改组件后运行 `npm ci`、`npm run check:web`、`npm run build:web`；构建后的 `web/react-conversation.js` 随代码提交，Python 网站直接提供静态文件。普通启动继续使用 `start.cmd`。
 
+- [前端改版交接](docs/frontend-handoff.md)
 - [零基础使用说明](docs/零基础使用说明.md)
 - [功能与实现说明](docs/功能与实现说明.md)
 - [接口与云端接入](docs/接口说明.md)
@@ -49,3 +54,4 @@ MCP 实验电脑连接入口已部署：在实验电脑运行连接程序，网�
 - [实验环境与复测](docs/实验环境与复测.md)
 - [三人联调与个人任务书](docs/协作任务/开始使用与三人联调.md)
 - [三分钟演示脚本](docs/demo/三分钟演示.md)
+- [历史方案与验收归档](docs/archive/README.md)

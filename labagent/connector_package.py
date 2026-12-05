@@ -9,6 +9,7 @@ FILES = (
     "labagent/__init__.py",
     "labagent/device_console.py",
     "labagent/mcp_client.py",
+    "labagent/observation_text.py",
     "scripts/device_mcp.py",
     "scripts/connect_lab.py",
 )
