@@ -169,6 +169,33 @@ class ClassroomTests(unittest.TestCase):
             board = teacher("/api/classroom/monitor?code=" + code)
             self.assertEqual(board["students"][0]["grade"]["passed"], 4)
             self.assertTrue(board["students"][0]["active"])
+
+            execute = lab.execute
+
+            def execute_with_blank_route(tool, arguments):
+                if arguments["command"] == ROUTES:
+                    return {"device": "R1", "command": ROUTES, "text": "\r\n"}
+                return execute(tool, arguments)
+
+            with patch.object(lab, "execute", side_effect=execute_with_blank_route):
+                partial = sample()
+                self.assertEqual(partial["grade"]["passed"], 3)
+                self.assertEqual(partial["snapshot"]["checks"][2]["status"], "needs_evidence")
+                with ThreadPoolExecutor(1) as worker:
+                    result = worker.submit(student, "/api/classroom/check", {"code": code, "goal": "3"}, status=400)
+                    poll = website.post("/api/lab/agent/poll", {"watch": watch["id"]})
+                    self.assertTrue(execute_job(lab, website, poll["job"]))
+                    self.assertIn("没有返回设备输出", result.result()["error"])
+            self.assertEqual(student("/api/classroom/student?code=" + code)["manual"], {"1": 1})
+            self.assertEqual(sample()["grade"]["passed"], 4)
+
+            current = console_outputs(0, "OSPF", 5)
+            outputs = ["" if check["arguments"]["command"] == PING
+                       else current[check["device"]][check["arguments"]["command"]] for check in watch["checks"]]
+            self.assertTrue(website.post("/api/lab/agent/watch", {"id": watch["id"], "outputs": outputs})["received"])
+            roster = teacher("/api/classroom/monitor?code=" + code)
+            self.assertEqual(roster["students"][0]["grade"]["passed"], 3)
+
             student("/api/classroom/history", {"code": code, "text": "<R2>display ip interface brief\nGE0/0/0 up\n[R2-GigabitEthernet0/0/0]ospf enable 1 area 0\nOK"})
             teacher("/api/classroom/review", {"code": code, "student": student_user["id"], "score": 95, "feedback": "邻居和路由已验证"})
             self.assertEqual(student("/api/classroom/student?code=" + code)["teacher_score"], 95)

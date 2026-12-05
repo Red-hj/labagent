@@ -402,9 +402,11 @@ class Handler(BaseHTTPRequestHandler):
             assignment = classroom.assignment(owner, code)
             hint = classroom.guide(owner, code, goal_id, 1)
             observed = bridge.watch_check(owner, partial(watch_plan, assignment), hint["device"], hint["command"])
+            text = safe_text(observed["text"])
+            if not text.strip():
+                raise ValueError("本次检查没有返回设备输出，请确认设备状态后重试")
             classroom.record_check(owner, code, goal_id)
-            return self.reply({"device": observed["device"], "command": observed["command"],
-                "text": safe_text(observed["text"])})
+            return self.reply({"device": observed["device"], "command": observed["command"], "text": text})
         else:
             return self.reply({"error": "未找到课堂接口"}, 404)
         return self.reply({"saved": True})

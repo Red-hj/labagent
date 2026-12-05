@@ -229,10 +229,11 @@ class LabBridge:
                 return False
             checks = watch["checks"]
             if not isinstance(outputs, list) or len(outputs) != len(checks) or any(
-                    value is not None and (not isinstance(value, str) or not 0 < len(value.encode()) <= 24_000)
+                    value is not None and (not isinstance(value, str) or len(value.encode()) > 24_000)
                     for value in outputs):
                 raise MCPError("实时采集内容格式无效或过大")
-            publish(bridge["owner"], watch["scope"], checks, outputs)
+            captures = [value if value and value.strip() else None for value in outputs]
+            publish(bridge["owner"], watch["scope"], checks, captures)
             bridge["last_seen"] = self.clock()
             return True
 

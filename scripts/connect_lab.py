@@ -86,7 +86,7 @@ class WatchCollector:
         try:
             result = self.lab.execute(check["tool"], check["arguments"])
             text = safe_text(result["text"])
-            value = text if len(text.encode()) <= 24_000 else None
+            value = text if text.strip() and len(text.encode()) <= 24_000 else None
         except (MCPError, ValueError, KeyError):
             value = None
         self.results.append(value)
