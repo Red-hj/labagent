@@ -73,13 +73,18 @@ class WatchCollector:
         self.lab, self.website = lab, website
         self.watch_id, self.next_sample, self.previous = None, 0, None
         self.results = []
+        self.pending = None
 
     def update(self, watch):
         watch_id = watch["id"] if watch else None
         if self.watch_id != watch_id:
             self.watch_id, self.next_sample, self.previous = watch_id, 0, None
             self.results = []
+            self.pending = None
         if not watch or time.monotonic() < self.next_sample:
+            return
+        if self.pending is not None:
+            self.send_snapshot()
             return
         checks = watch["checks"]
         check = checks[len(self.results)]
@@ -94,13 +99,25 @@ class WatchCollector:
             return
         state = [None if value is None else observation_state(item["arguments"]["command"], value)
                  for item, value in zip(checks, self.results)]
+        outputs, self.results = self.results, []
+        if state != self.previous:
+            self.pending = (outputs, state)
+            self.send_snapshot()
+        else:
+            self.next_sample = time.monotonic() + 8
+
+    def send_snapshot(self):
+        outputs, state = self.pending
         try:
-            if state != self.previous:
-                reply = self.website.post("/api/lab/agent/watch", {"id": watch_id, "outputs": self.results})
-                if reply.get("received"):
-                    self.previous = state
+            reply = self.website.post("/api/lab/agent/watch", {"id": self.watch_id, "outputs": outputs})
+        except MCPError:
+            self.pending = None
+            raise
+        else:
+            self.pending = None
+            if reply.get("received"):
+                self.previous = state
         finally:
-            self.results = []
             self.next_sample = time.monotonic() + 8
 
 
@@ -231,6 +248,8 @@ def main():
                             print("本次输出未送达，未重复执行命令；请在网页手动重试。", flush=True)
                     try:
                         watch.update(reply.get("watch"))
+                    except ConnectionError:
+                        print("实时设备快照暂未送达，恢复连接后重试发送。", flush=True)
                     except MCPError:
                         print("实时设备快照暂未送达，下轮会重新核对。", flush=True)
                     failures = 0

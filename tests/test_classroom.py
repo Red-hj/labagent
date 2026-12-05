@@ -12,7 +12,7 @@ import threading
 import unittest
 from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from labagent.classroom import CONFIG, DEFAULT, INTERFACES, PEERS, ROUTES, history_credit
 from labagent.device_console import ConsoleError, probe_connectivity
@@ -80,6 +80,31 @@ def console_outputs(area, protocol, received):
 
 
 class ClassroomTests(unittest.TestCase):
+    def test_watch_retries_the_saved_snapshot_and_discards_it_when_the_task_changes(self):
+        lab = Mock()
+        lab.execute.return_value = {"text": "State: Full"}
+        website = Mock()
+        website.post.side_effect = (ConnectionError("disconnected"), {"received": True},
+                                    ConnectionError("disconnected"), {"received": True})
+        collector = WatchCollector(lab, website)
+        check = {"tool": "lab_r1", "arguments": {"command": PEERS}}
+        first_task = {"id": "first", "checks": [check]}
+        with self.assertRaises(ConnectionError):
+            collector.update(first_task)
+        collector.next_sample = 0
+        collector.update(first_task)
+        self.assertEqual(lab.execute.call_count, 1)
+        self.assertEqual(website.post.call_args_list[0], website.post.call_args_list[1])
+
+        lab.execute.return_value = {"text": "State: Down"}
+        collector.next_sample = 0
+        with self.assertRaises(ConnectionError):
+            collector.update(first_task)
+        lab.execute.return_value = {"text": "State: Init"}
+        collector.update({"id": "second", "checks": [check]})
+        self.assertEqual(lab.execute.call_count, 3)
+        website.post.assert_called_with("/api/lab/agent/watch", {"id": "second", "outputs": ["State: Init"]})
+
     def test_history_credit_needs_observations_around_changes_on_the_task_device(self):
         initial = ["<R2>display ip interface brief", "GE0/0/0 up"]
         changes = ["[R2-GigabitEthernet0/0/0]ospf enable 1 area 0",

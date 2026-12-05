@@ -11,7 +11,9 @@ const goalKinds = {
 };
 let code = new URLSearchParams(location.search).get("code") || "practice";
 let studentRecord, monitor, detail, currentGoal, hintLevel = 1, selection = "", hintRequest = 0;
+let studentScope = 0, studentRequest = 0, monitorRequest = 0, detailRequest = 0;
 let checkPending = false, watchPending = false;
+const historyDrafts = new Map();
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -104,7 +106,12 @@ async function fetchHint(level) {
   const goal = currentGoal;
   if (!goal) return;
   const request = ++hintRequest;
-  const result = await api("/api/classroom/hint", { code, goal: goal.id, level });
+  let result;
+  try { result = await api("/api/classroom/hint", { code, goal: goal.id, level }); }
+  catch (error) {
+    if (request === hintRequest) throw error;
+    return;
+  }
   if (request !== hintRequest || currentGoal?.id !== goal.id) return;
   hintLevel = result.level;
   el("step-text").textContent = result.text;
@@ -192,9 +199,29 @@ function renderStudent(record) {
 }
 
 async function refreshStudent() {
-  const activeCode = code;
-  const value = await api("/api/classroom/student?code=" + encodeURIComponent(activeCode));
-  if (activeCode === code) renderStudent(value);
+  const request = ++studentRequest, scope = studentScope;
+  const value = await api("/api/classroom/student?code=" + encodeURIComponent(code));
+  if (request === studentRequest && scope === studentScope) renderStudent(value);
+}
+
+function switchStudentTask(nextCode) {
+  const historyField = el("history-text");
+  if (historyField.value) historyDrafts.set(code, historyField.value);
+  else historyDrafts.delete(code);
+  code = nextCode;
+  historyField.value = historyDrafts.get(code) || "";
+  studentScope++;
+  hintRequest++;
+  studentRecord = currentGoal = undefined;
+  el("lab-title").textContent = "正在加载实验";
+  el("step-title").textContent = "等待实验目标";
+  for (const id of ["lab-description", "connection", "capture-time", "progress-count", "step-text", "student-grade"]) {
+    el(id).textContent = "";
+  }
+  el("progress").value = 0;
+  for (const id of ["topology", "goals", "evidence"]) el(id).replaceChildren();
+  for (const id of ["levels", "step-check", "check-output", "unlock-form"]) setHidden(id, true);
+  for (const id of ["watch-button", "run-check", "student-report"]) el(id).disabled = true;
 }
 
 function goalEditor(values = {}) {
@@ -235,7 +262,20 @@ function goalEditor(values = {}) {
   return fieldset;
 }
 
-async function selectAssignments() {
+function switchTeacherTask(nextCode) {
+  code = nextCode;
+  selection = "";
+  monitor = detail = undefined;
+  monitorRequest++;
+  detailRequest++;
+  el("roster").replaceChildren();
+  el("class-progress").textContent = code ? "正在加载课堂进度" : "发布任务后即可查看学生进度。";
+  setHidden("student-detail", true);
+  el("copy-code").disabled = !code;
+  el("export-csv").disabled = true;
+}
+
+async function selectAssignments(preferredCode = code) {
   const { assignments } = await api("/api/classroom/assignments");
   const choices = assignments.map((assignment) => {
     const option = element("option", `${assignment.title} · ${assignment.code}`);
@@ -243,18 +283,17 @@ async function selectAssignments() {
     return option;
   });
   el("assignment-select").replaceChildren(...choices);
-  if (assignments.some((assignment) => assignment.code === code)) el("assignment-select").value = code;
-  code = el("assignment-select").value;
-  el("copy-code").disabled = !code;
-  el("export-csv").disabled = !code;
+  if (assignments.some((assignment) => assignment.code === preferredCode)) el("assignment-select").value = preferredCode;
+  switchTeacherTask(el("assignment-select").value);
 }
 
 async function refreshMonitor() {
-  if (!code) { el("class-progress").textContent = "发布任务后即可查看学生进度。"; return; }
-  const activeCode = code;
-  const data = await api("/api/classroom/monitor?code=" + encodeURIComponent(activeCode));
-  if (code !== activeCode) return;
+  if (!code) return;
+  const request = ++monitorRequest;
+  const data = await api("/api/classroom/monitor?code=" + encodeURIComponent(code));
+  if (request !== monitorRequest) return;
   monitor = data;
+  el("export-csv").disabled = false;
   const students = data.students;
   const active = students.filter((student) => student.active && student.connection === "online").length;
   const completed = students.filter((student) => student.grade.passed === student.grade.total).length;
@@ -269,8 +308,12 @@ async function refreshMonitor() {
     const open = element("button", student.name);
     open.type = "button";
     open.addEventListener("click", run(async () => {
+      if (selection !== student.id) {
+        setHidden("student-detail", true);
+        detail = undefined;
+      }
       selection = student.id;
-      await refreshDetail(true);
+      await refreshDetail();
     }));
     name.append(open);
     const lastSeen = student.last_seen_seconds;
@@ -287,16 +330,22 @@ async function refreshMonitor() {
   if (selection) await refreshDetail();
 }
 
-async function refreshDetail(reset = false) {
-  const activeCode = code, studentId = selection;
-  const data = await api("/api/classroom/monitor?" + new URLSearchParams({ code, student: studentId }));
-  if (code !== activeCode || selection !== studentId || !data.students.length) return;
+async function refreshDetail() {
+  const request = ++detailRequest;
+  const data = await api("/api/classroom/monitor?" + new URLSearchParams({ code, student: selection }));
+  if (request !== detailRequest) return;
+  if (!data.students.length) {
+    detail = undefined;
+    setHidden("student-detail", true);
+    return;
+  }
   const record = { ...data.students[0], assignment: data.assignment };
-  const changed = detail?.snapshot?.updated_at !== record.snapshot?.updated_at ||
+  const changedStudent = detail?.id !== record.id;
+  const changed = changedStudent || detail?.snapshot?.updated_at !== record.snapshot?.updated_at ||
     JSON.stringify(detail?.history) !== JSON.stringify(record.history);
   detail = record;
   el("detail-heading").textContent = `${record.name} · 实验详情`;
-  if (changed || reset) {
+  if (changed) {
     const topology = element("div", null, "topology");
     renderTopology(topology, record, record.snapshot?.checks || []);
     const evidence = element("div");
@@ -308,7 +357,7 @@ async function refreshDetail(reset = false) {
       : element("p", "等待学生提交终端操作记录。"));
     el("detail-evidence").replaceChildren(topology, evidence, timeline);
   }
-  if (reset) {
+  if (changedStudent) {
     el("review-form").elements.score.value = record.teacher_score ?? "";
     el("review-form").elements.feedback.value = record.feedback;
   }
@@ -342,18 +391,13 @@ if (isTeacherPage) {
     const { code: nextCode } = await api("/api/classroom/create", { assignment: {
       title: input.title, description: input.description, topology: input.topology, hint_limit: Number(input.hint_limit), goals,
     } });
-    code = nextCode;
-    selection = "";
-    setHidden("student-detail", true);
     el("assignment-panel").open = false;
-    await selectAssignments();
+    await selectAssignments(nextCode);
     await refreshMonitor();
-    notice("任务已发布，课堂任务码 " + code);
+    notice("任务已发布，课堂任务码 " + nextCode);
   }));
   el("assignment-select").addEventListener("change", run(async ({ target }) => {
-    code = target.value;
-    selection = "";
-    setHidden("student-detail", true);
+    switchTeacherTask(target.value);
     await refreshMonitor();
   }));
   el("copy-code").addEventListener("click", run(async () => {
@@ -368,9 +412,12 @@ if (isTeacherPage) {
     download("classroom-" + code + ".csv", "\ufeff" + rows.map((row) => row.map(csvCell).join(",")).join("\r\n"), "text/csv;charset=utf-8");
   });
   el("review-form").addEventListener("submit", run(async (event) => {
+    if (!detail) return;
+    const activeCode = code, student = selection;
     const fields = new FormData(event.currentTarget);
     const score = fields.get("score");
-    await api("/api/classroom/review", { code, student: selection, score: score === "" ? null : Number(score), feedback: fields.get("feedback") });
+    await api("/api/classroom/review", { code: activeCode, student, score: score === "" ? null : Number(score), feedback: fields.get("feedback") });
+    if (code !== activeCode || selection !== student) return;
     await refreshMonitor();
     notice("教师评价已保存");
   }));
@@ -379,21 +426,29 @@ if (isTeacherPage) {
   });
 } else {
   setHidden("student-view", false);
-  el("join-form").addEventListener("submit", run(async () => {
-    const result = await api("/api/classroom/join", { code: el("join-code").value });
-    code = result.code;
-    studentRecord = currentGoal = undefined;
-    hintRequest++;
-    history.replaceState(null, "", "/live-lab?code=" + encodeURIComponent(code));
-    await refreshStudent();
+  el("join-form").addEventListener("submit", run(async ({ currentTarget }) => {
+    const button = currentTarget.querySelector("button");
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const result = await api("/api/classroom/join", { code: el("join-code").value });
+      if (result.code !== code) switchStudentTask(result.code);
+      history.replaceState(null, "", "/live-lab?code=" + encodeURIComponent(code));
+      await refreshStudent();
+    } finally { button.disabled = false; }
   }));
   el("watch-button").addEventListener("click", run(async ({ currentTarget }) => {
+    if (!studentRecord) return;
+    const scope = studentScope;
     currentTarget.disabled = watchPending = true;
     try { await api("/api/classroom/watch", { code, enabled: !studentRecord.active }); }
+    catch (error) { if (scope === studentScope) throw error; }
     finally {
       watchPending = false;
-      currentTarget.disabled = false;
-      await refreshStudent();
+      if (studentRecord) {
+        currentTarget.disabled = studentRecord.connection !== "online" && !studentRecord.active;
+        if (scope === studentScope) await refreshStudent();
+      }
     }
   }));
   el("levels").addEventListener("click", run(async ({ target }) => {
@@ -406,30 +461,36 @@ if (isTeacherPage) {
     }
   }));
   el("unlock-form").addEventListener("submit", run(async () => {
+    const request = hintRequest;
     await api("/api/learning/unlock", { code: el("unlock-code").value });
     el("unlock-code").value = "";
-    await fetchHint(3);
+    if (request === hintRequest) await fetchHint(3);
   }));
   el("run-check").addEventListener("click", run(async ({ currentTarget }) => {
     if (!currentGoal) return;
-    const goal = currentGoal.id, activeCode = code;
+    const goal = currentGoal.id, scope = studentScope;
     currentTarget.disabled = checkPending = true;
     try {
       const capture = await api("/api/classroom/check", { code, goal });
-      if (currentGoal?.id === goal && activeCode === code) {
+      if (currentGoal?.id === goal && scope === studentScope) {
         el("check-output").textContent = capture.text;
         setHidden("check-output", false);
       }
+    } catch (error) {
+      if (scope === studentScope) throw error;
     } finally {
       checkPending = false;
       currentTarget.disabled = studentRecord?.connection !== "online";
     }
   }));
   el("history-form").addEventListener("submit", run(async () => {
-    await api("/api/classroom/history", { code, text: el("history-text").value });
-    el("history-text").value = "";
+    const field = el("history-text"), text = field.value, scope = studentScope;
+    if (!studentRecord) return;
+    await api("/api/classroom/history", { code, text });
+    if (scope !== studentScope) return;
+    if (field.value === text) field.value = "";
     await refreshStudent();
-    notice("终端操作记录已保存");
+    if (scope === studentScope) notice("终端操作记录已保存");
   }));
   el("student-report").addEventListener("click", () => {
     if (studentRecord) download("lab-report.md", reportLines(studentRecord, "个人实验记录"), "text/markdown;charset=utf-8");
