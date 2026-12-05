@@ -47,7 +47,7 @@ class LabBridge:
             bridge_id, code = secrets.token_hex(16), secrets.token_hex(8).upper()
             self.connections[bridge_id] = {"owner": owner, "name": name.strip(),
                 "code": code, "expires": self.clock() + 300, "token": None,
-                "last_seen": 0, "tools": [], "jobs": {}}
+                "last_seen": 0, "tools": [], "jobs": {}, "watch_lock": threading.Lock()}
             return {"id": bridge_id, "code": code, "expires_in": 300}
 
     @staticmethod
@@ -219,23 +219,35 @@ class LabBridge:
                          and item["arguments"]["command"] == command), None)
             if not match:
                 raise MCPError("连接器尚未配置这项检查")
-        return self.collect(owner, status["id"], match["tool"], match["arguments"])
+        result = self.collect(owner, status["id"], match["tool"], match["arguments"])
+        if result["device"].casefold() != match["device"].casefold() or result["command"] != command:
+            raise MCPError("采集回显与当前检查的设备或命令不符，请核对实验电脑配置")
+        return result
 
-    def receive_watch(self, token, watch_id, outputs, publish):
+    def receive_watch(self, token, watch_id, outputs, prepare, publish):
         with self.condition:
-            bridge = self._agent(token)
-            watch = bridge.get("watch")
-            if not watch or watch["id"] != watch_id:
-                return False
-            checks = watch["checks"]
+            watch_lock = self._agent(token)["watch_lock"]
+        # Keep snapshots for one workstation in order without blocking other workstations during grading.
+        with watch_lock:
+            with self.condition:
+                bridge = self._agent(token)
+                watch = bridge.get("watch")
+                if not watch or watch["id"] != watch_id:
+                    return False
+                checks = watch["checks"]
             if not isinstance(outputs, list) or len(outputs) != len(checks) or any(
                     value is not None and (not isinstance(value, str) or len(value.encode()) > 24_000)
                     for value in outputs):
                 raise MCPError("实时采集内容格式无效或过大")
             captures = [value if value and value.strip() else None for value in outputs]
-            publish(bridge["owner"], watch["scope"], checks, captures)
-            bridge["last_seen"] = self.clock()
-            return True
+            snapshot = prepare(bridge["owner"], watch["scope"], checks, captures)
+            with self.condition:
+                self._agent(token)
+                if bridge.get("watch") is not watch:
+                    return False
+                publish(bridge["owner"], watch["scope"], snapshot)
+                bridge["last_seen"] = self.clock()
+                return True
 
     def finish(self, token, job_id, result=None, error=None):
         with self.condition:

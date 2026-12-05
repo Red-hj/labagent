@@ -15,7 +15,7 @@ from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
 from unittest.mock import Mock, patch
 
-from labagent.classroom import Classroom, CONFIG, DEFAULT, INTERFACES, PEERS, PRACTICE, ROUTES, history_credit
+from labagent.classroom import Classroom, CONFIG, DEFAULT, DEFAULT_ASSIGNMENT, INTERFACES, PEERS, PRACTICE, ROUTES, assess, history_credit
 from labagent.device_console import ConsoleError, probe_connectivity
 from labagent.mcp_client import LabMCPTools
 from labagent.operation_history import inspect_history
@@ -82,6 +82,18 @@ def console_outputs(area, protocol, received):
 
 
 class ClassroomTests(unittest.TestCase):
+    def test_classroom_reachability_requires_the_requested_five_packets(self):
+        checks = [{"device": "R1", "arguments": {"command": PING}}]
+        full = console_outputs(0, "OSPF", 5)["R1"][PING]
+        partial = console_outputs(0, "OSPF", 4)["R1"][PING]
+        short = full.replace("5 packet(s)", "1 packet(s)")
+        for text, expected in ((full, "passed"), (partial, "failed"), (short, "needs_evidence"),
+                               (full + "\n" + short, "needs_evidence")):
+            with self.subTest(status=expected, text=text):
+                snapshot = assess(DEFAULT_ASSIGNMENT, checks, [text])
+                self.assertEqual(snapshot["checks"][3]["status"], expected)
+                self.assertEqual(snapshot["captures"][0]["lines"], text.splitlines())
+
     def test_retried_snapshot_keeps_its_timestamp_until_device_evidence_changes(self):
         tmp_parent = ROOT / "runtime/tests"
         tmp_parent.mkdir(parents=True, exist_ok=True)
@@ -95,7 +107,8 @@ class ClassroomTests(unittest.TestCase):
                 captured_at = datetime(2026, 12, 5, 10, minute, tzinfo=timezone.utc)
                 with patch("labagent.classroom.datetime") as clock:
                     clock.now.return_value = captured_at
-                    classroom.publish("student", PRACTICE, checks, [text])
+                    snapshot = classroom.prepare_snapshot("student", PRACTICE, checks, [text])
+                    classroom.publish("student", PRACTICE, snapshot)
                 return classroom.student("student", PRACTICE)["snapshot"]
 
             first = publish(initial, 1)

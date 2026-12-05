@@ -492,7 +492,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/lab/agent/watch":
                 with self.server.workspace.gate.activity():
                     return self.reply({"received": self.server.lab_bridge.receive_watch(
-                        token, payload.get("id"), payload.get("outputs"), self.server.classroom.publish)})
+                        token, payload.get("id"), payload.get("outputs"),
+                        self.server.classroom.prepare_snapshot, self.server.classroom.publish)})
             self.server.lab_bridge.finish(token, payload.get("id"), payload.get("result"), payload.get("error"))
             return self.reply({"received": True})
         except PermissionError as error:

@@ -43,6 +43,8 @@ class Website:
         except HTTPError as error:
             if error.code == 401:
                 raise PermissionError("连接已失效，请在网站重新生成连接码") from None
+            if error.code in {408, 429} or 500 <= error.code <= 599:
+                raise ConnectionError("LabAgent 网站暂时无法处理连接请求") from None
             raise MCPError("网站拒绝了连接请求，请检查连接码、版本或本次采集状态") from None
         except MCPError:
             raise

@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 
+from .connectivity import parse_ping_records
 from .experiment_goals import check_goals, validate_goal_fields
 from .network_map import build_map
 from .observation_text import safe_text
@@ -17,6 +18,7 @@ CONFIG = "display current-configuration"
 INTERFACES = "display ip interface brief"
 PEERS = "display ospf peer"
 ROUTES = "display ip routing-table"
+PING_PREFIX = "ping -c 5 "
 GUIDANCE = {
     "reachability": ("检查目标地址与收发统计。", "从实验要求指定的设备发起验证，记录 sent 和 received。"),
     "route_protocol": ("查看目标网段的路由来源。", "对照路由表的 Destination/Mask 和 Proto 列，确认选中的路由协议。"),
@@ -43,7 +45,7 @@ DEFAULT = {
 def goal_command(goal):
     kind = goal["kind"]
     if kind == "reachability":
-        return "ping -c 5 " + goal["target"]
+        return PING_PREFIX + goal["target"]
     return {"route_protocol": ROUTES, "ospf_neighbor": PEERS}.get(kind, CONFIG)
 
 
@@ -67,6 +69,16 @@ def watch_plan(assignment, tools, devices):
     return checks if required.intersection(available) else []
 
 
+def usable_observation(source):
+    command = source["command"]
+    if not command.startswith(PING_PREFIX):
+        return True
+    target = command.removeprefix(PING_PREFIX)
+    latest = next((row for row in reversed(parse_ping_records(source["lines"], command=command))
+                   if row["target"] == target), None)
+    return latest is not None and latest["sent"] == 5
+
+
 def assess(assignment, checks, outputs):
     sources = {}
     devices = {}
@@ -79,7 +91,8 @@ def assess(assignment, checks, outputs):
         sources[key] = {"source_id": key, "kind": "submitted_command_output",
             "device": check["device"], "command": check["arguments"]["command"],
             "lines": safe_text(output).splitlines(), "complete": True, "collected": True}
-    result = check_goals(assignment["goals"], sources)
+    result = check_goals(assignment["goals"],
+                         {key: source for key, source in sources.items() if usable_observation(source)})
     topology = {"source_id": "topology", "kind": "submitted_material", "device": "课堂拓扑.txt",
                 "lines": assignment["topology"].splitlines()}
     network = build_map({**sources, "topology": topology})
@@ -220,8 +233,10 @@ class Classroom:
         with self.store.connect() as db:
             return self._assignment(db, owner, code)
 
-    def publish(self, owner, code, checks, outputs):
-        snapshot = assess(self.assignment(owner, code), checks, outputs)
+    def prepare_snapshot(self, owner, code, checks, outputs):
+        return assess(self.assignment(owner, code), checks, outputs)
+
+    def publish(self, owner, code, snapshot):
         with self.store.connect() as db:
             # The connector may retry a snapshot when the server's acknowledgement is lost.
             db.execute("INSERT INTO classroom_students(code,student,snapshot) VALUES (?,?,?) "
