@@ -14,9 +14,10 @@ from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
 from unittest.mock import patch
 
-from labagent.classroom import CONFIG, DEFAULT, INTERFACES, PEERS, ROUTES
+from labagent.classroom import CONFIG, DEFAULT, INTERFACES, PEERS, ROUTES, history_credit
 from labagent.device_console import ConsoleError, probe_connectivity
 from labagent.mcp_client import LabMCPTools
+from labagent.operation_history import inspect_history
 from labagent.server import create_server
 from scripts.connect_lab import Website, WatchCollector, configure_console, execute_job
 
@@ -79,6 +80,27 @@ def console_outputs(area, protocol, received):
 
 
 class ClassroomTests(unittest.TestCase):
+    def test_history_credit_needs_observations_around_changes_on_the_task_device(self):
+        initial = ["<R2>display ip interface brief", "GE0/0/0 up"]
+        changes = ["[R2-GigabitEthernet0/0/0]ospf enable 1 area 0",
+                   "[R2-GigabitEthernet0/0/0]undo shutdown", "<R2>"]
+        retest = ["<R2>display ospf peer", "State: Full", "<R2>"]
+
+        def credit(*lines):
+            report = inspect_history({"history": {"source_id": "history", "kind": "submitted_material",
+                                                  "device": "console.log", "lines": lines}}, full=True)
+            return history_credit(DEFAULT, report)
+
+        self.assertEqual(credit(*initial, *changes), 0)
+        self.assertEqual(credit(*changes, *retest), 0)
+        self.assertEqual(credit(*initial, *changes, retest[0], retest[2]), 0)
+        self.assertEqual(credit(*initial, *changes, *(line.replace("R2", "R1") for line in retest)), 0)
+        self.assertEqual(credit(*(line.replace("R2", "R99") for line in initial + changes + retest)), 0)
+        self.assertEqual(credit(*initial, *changes, *retest), 1.0)
+        self.assertEqual(credit(*initial, *changes, *retest, *changes), 0.5)
+        self.assertEqual(credit(*initial, *changes, *retest, "<R99>display ospf peer", "Error: wrong view", "<R99>"), 1.0)
+        self.assertEqual(credit(*initial, *changes, *retest, "<R2>display broken", "Error: wrong view", "<R2>"), 0.5)
+
     def test_ping_rejects_non_whitelisted_destination_and_parameter_changes_before_connecting(self):
         device = {"host": "127.0.0.1", "port": 2000, "ping_targets": ["10.2.2.2"]}
         for bad in ("ping -c 99 10.2.2.2", "ping -c 5 10.2.2.3", PING + "\nsave"):
@@ -196,7 +218,14 @@ class ClassroomTests(unittest.TestCase):
             roster = teacher("/api/classroom/monitor?code=" + code)
             self.assertEqual(roster["students"][0]["grade"]["passed"], 3)
 
-            student("/api/classroom/history", {"code": code, "text": "<R2>display ip interface brief\nGE0/0/0 up\n[R2-GigabitEthernet0/0/0]ospf enable 1 area 0\nOK"})
+            history = "<R2>display ip interface brief\nGE0/0/0 up\n[R2-GigabitEthernet0/0/0]ospf enable 1 area 0\n<R2>"
+            student("/api/classroom/history", {"code": code, "text": history})
+            self.assertEqual(student("/api/classroom/student?code=" + code)["grade"]["practice"], 2.5)
+            history += "display ospf peer\nState: Full\n<R2>"
+            student("/api/classroom/history", {"code": code, "text": history})
+            scored = teacher("/api/classroom/monitor?code=" + code + "&student=" + student_user["id"])["students"][0]
+            self.assertEqual(scored["grade"]["practice"], 10.0)
+            self.assertEqual(scored["history"]["practice_credit"], 1.0)
             teacher("/api/classroom/review", {"code": code, "student": student_user["id"], "score": 95, "feedback": "邻居和路由已验证"})
             self.assertEqual(student("/api/classroom/student?code=" + code)["teacher_score"], 95)
 
@@ -208,4 +237,6 @@ class ClassroomTests(unittest.TestCase):
             restored = create_server(0, temp / "restored" / "state.sqlite3", diagnosis_backend="local")
             stack.callback(restored.server_close)
             restored.workspace.restore(backup)
-            self.assertEqual(restored.classroom.student(student_user["id"], code)["teacher_score"], 95)
+            record = restored.classroom.student(student_user["id"], code)
+            self.assertEqual(record["teacher_score"], 95)
+            self.assertEqual(record["grade"]["practice"], 10.0)

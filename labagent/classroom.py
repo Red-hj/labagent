@@ -1,4 +1,5 @@
 """Assignments, current device evidence and per-goal learning records."""
+from collections import Counter
 from datetime import datetime, timezone
 import json
 import os
@@ -141,6 +142,32 @@ def grade(assignment, snapshot, levels, manual, history):
             "score": round(result + autonomy + practice, 1) if snapshot else None}
 
 
+def history_credit(assignment, report):
+    """Count changes bracketed by terminal observations on the same lab device."""
+    devices = {goal["device"].casefold() for goal in assignment["goals"]}
+    recorded_changes = {entry["event_id"] for entry in report["changes"]}
+    observed = set()
+    pending = Counter()
+    changes = verified = unresolved = 0
+    for event in report["events"]:
+        device = event["device"].casefold()
+        if device not in devices:
+            continue
+        if event["status"] == "error" and not event["recovered"]:
+            unresolved += 1
+        if event["status"] != "returned":
+            continue
+        # Returned events include the next prompt in their response evidence.
+        if event["category"] in {"inspect", "test"} and len(event["response_evidence"]) > 1:
+            observed.add(device)
+            verified += pending.pop(device, 0)
+        elif event["category"] == "configure" or event["id"] in recorded_changes:
+            changes += 1
+            if device in observed:
+                pending[device] += 1
+    return round(verified / changes / (1 + unresolved), 2) if changes else 0
+
+
 class Classroom:
     def __init__(self, store):
         self.store = store
@@ -264,7 +291,7 @@ class Classroom:
         self._activity(owner, code, goal_id, "manual", 1)
 
     def submit_history(self, owner, code, text):
-        self.assignment(owner, code)
+        assignment = self.assignment(owner, code)
         if not isinstance(text, str) or not 0 < len(text) <= 80_000:
             raise ValueError("请粘贴 8 万字以内的终端操作记录")
         source = {"source_id": "history", "kind": "submitted_material", "device": "终端操作.log",
@@ -272,19 +299,7 @@ class Classroom:
         report = inspect_history({"history": source}, full=True)
         if not report["events"]:
             raise ValueError("没有找到带设备提示符的终端命令")
-        recorded_changes = {entry["event_id"] for entry in report["changes"]}
-        observed, changes, verified = set(), 0, 0
-        for event in report["events"]:
-            if event["status"] != "returned":
-                continue
-            device = event["device"]
-            if event["category"] in {"inspect", "test"}:
-                observed.add(device)
-            if event["category"] == "configure" or event["id"] in recorded_changes:
-                changes += 1
-                verified += device in observed
-                observed.discard(device)
-        report["practice_credit"] = round(verified / changes / (1 + report["unresolved_error_count"]), 2) if changes else 0
+        report["practice_credit"] = history_credit(assignment, report)
         report["events"] = report["events"][-80:]
         report = {key: report[key] for key in ("event_count", "error_count", "unresolved_error_count", "events", "practice_credit")}
         with self.store.connect() as db:
