@@ -164,9 +164,14 @@ class CloudRelayFlowTests(unittest.TestCase):
                 self.assertTrue(second["material_changes"]["changed"])
                 change=second["material_changes"]["items"][0]
                 self.assertEqual(change["kind"],"updated")
-                self.assertEqual(change["added"],1)
-                self.assertEqual(change["removed"],0)
-                self.assertIn("second collection marker",change["preview"][0]["text"])
+                self.assertEqual(change["added"], 2)
+                self.assertEqual(change["removed"], 1)
+                preview = [(entry["kind"], entry["text"]) for entry in change["preview"]]
+                old_capture = next(iter(result["collected_materials"].values())).splitlines()[2]
+                new_capture = next(iter(second["collected_materials"].values())).splitlines()[2]
+                self.assertNotEqual(old_capture, new_capture)
+                self.assertEqual(preview, [("removed", old_capture), ("added", new_capture),
+                                           ("added", "second collection marker")])
                 self.assertIn("second collection marker",self.material_comparison["changes"][0]["diff"])
                 self.assertEqual(second["dialogue"][-1]["material_changes"],second["material_changes"])
                 self.assertNotEqual(second["status"],"verified_from_observations",

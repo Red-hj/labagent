@@ -34,7 +34,7 @@ from .rooms import Rooms, RoomConflict
 from .personal import Personal, SignInError, COOKIE, LIFETIME
 from .lab_bridge import LabBridge
 from .classroom import Classroom, DEFAULT, PRACTICE, watch_plan
-from .observation_text import safe_text
+from .observation_text import observation_material, safe_text
 from .tasks import Tasks
 from .task_control import task_control, check_cancelled, DiagnosisCancelled
 
@@ -606,14 +606,7 @@ class Handler(BaseHTTPRequestHandler):
                         if not isinstance(tool, str) or tool not in lab.bindings:
                             raise ValueError("请选择当前实验已开放的检查")
                         observed = lab.execute(tool, payload.get("arguments", {}))
-                from .investigation import safe_text
-                command_slug = re.sub(r"[^\w-]+", "_", observed["command"])[:35]
-                name = ("MCP-" + observed["device"] + "-" + tool + "-" + command_slug + ".log")[:120]
-                observed_at = datetime.now(timezone.utc).isoformat()
-                text = (
-                    f'设备：{observed["device"]}\n命令：{observed["command"]}\n采集时间：{observed_at}\n'
-                    + safe_text(observed["text"])
-                )
+                name, text, observed_at = observation_material(tool, observed)
                 return self.reply({"materials": {name: text}, "source": "mcp_device_observation",
                     "observed_at": observed_at})
             if path in ("/api/memories", "/api/account/memory"):

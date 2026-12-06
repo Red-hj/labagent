@@ -1,4 +1,5 @@
 """Text handling shared by the website and the local lab connector."""
+from datetime import datetime, timezone
 import re
 
 SENSITIVE = re.compile(r"authentication|password|passwd|cipher|community|secret|pre-shared|api[_-]?key|authorization|bearer|sk-[a-z0-9]{12,}|BEGIN.*PRIVATE KEY", re.I)
@@ -12,6 +13,15 @@ def safe_line(text):
 
 def safe_text(text):
     return "\n".join(safe_line(line) for line in text.splitlines())
+
+
+def observation_material(tool, observed):
+    device, command = observed["device"], observed["command"]
+    slug = re.sub(r"[^\w-]+", "_", command)[:35]
+    name = f"MCP-{device}-{tool}-{slug}.log"[:120]
+    observed_at = datetime.now(timezone.utc).isoformat()
+    text = f"设备：{device}\n命令：{command}\n采集时间：{observed_at}\n" + safe_text(observed["text"])
+    return name, text, observed_at
 
 
 def observation_state(command, text):

@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from labagent.engine import validate, fingerprint
+from labagent.experiment_goals import submitted_pings
 from labagent.investigation import source_bundle, execute_tool, validate_submission, investigate
 from labagent.workflow import available, run_open_workflow
 from labagent.store import Store
@@ -50,6 +51,61 @@ class OpenInvestigationTests(unittest.TestCase):
         self.assertEqual(hypothesis["state"], "unverified")
         self.assertNotIn("code", hypothesis)
         self.assertEqual(hypothesis["evidence"][0]["quote"], " gateway-list 10.20.0.254")
+
+    def test_connected_retest_replaces_existing_material_at_capacity(self):
+        tool = "lab_fixture"
+        command = "ping -c 5 10.20.0.2"
+        material = f"MCP-R1-{tool}-ping_-c_5_10_20_0_2.log"
+        counters = "5 packets transmitted, 5 received"
+        output = {"device": "R1", "command": command, "text": counters}
+        device = type("Device", (), {
+            "bindings": {tool: {}}, "warnings": [],
+            "tools": [{"type": "function", "function": {"name": tool, "description": "Collect a test observation",
+                       "parameters": {"type": "object", "properties": {}, "additionalProperties": False}}}],
+        })()
+        previous_materials = {
+            "R1.cfg": "sysname R1\nospf 1\nreturn",
+            material: f"设备：R1\n命令：{command}\n{counters}",
+            "R1-old.log": f"<R1>{command}\n5 packets transmitted, 0 received",
+            **{f"notes-{i}.txt": "lab notes" for i in range(17)},
+        }
+        payload = {"configs": previous_materials.copy(), "question": "R1 能否访问 10.20.0.2？", "use_llm": True}
+        responses = iter([
+            (tool, {}),
+            (tool, {}),
+            ("check_submitted_pings", {}),
+            ("submit_hypotheses", {"summary": "已核对当前 Ping 输出。", "hypotheses": [],
+             "evidence_requests": [{"device": "R1", "information": "提供当前路由表。", "why": "核对路由来源。"}]}),
+        ])
+
+        def model(_messages):
+            name, args = next(responses)
+            return {"tool_calls": [{"id": name, "function": {
+                "name": name, "arguments": json.dumps(args, ensure_ascii=False)}}]}
+
+        with patch.dict(os.environ, ENV), patch.object(device, "execute", create=True, side_effect=[
+                output, {**output, "command": "ping -c 5 10.20.0.3"},
+        ]):
+            result = investigate(payload, completion=model, lab_tools=device)
+
+        capture, rejected, pings = result["llm"]["tool_trace"][:3]
+        self.assertEqual(capture["status"], "ok")
+        self.assertEqual(capture["result"]["source_id"], "config:2")
+        self.assertEqual(rejected["status"], "rejected")
+        self.assertEqual(len(payload["configs"]), 20)
+        self.assertEqual(set(result["collected_materials"]), {material})
+        timestamp = capture["result"]["observed_at"]
+        expected = ["设备：R1", f"命令：{command}", f"采集时间：{timestamp}", counters]
+        self.assertEqual(result["collected_materials"][material].splitlines(), expected)
+        self.assertEqual(capture["result"]["lines"], [
+            {"line": number, "text": line} for number, line in enumerate(expected, 1)])
+        self.assertEqual(pings["result"]["pings"][0]["evidence"][-1]["quote"], counters)
+
+        payload["configs"]["R1.cfg"] = "sysname R1\nospf 2\nreturn"
+        sources, _ = source_bundle(payload, previous_materials=previous_materials)
+        active, _, _ = submitted_pings(sources, previous_materials)
+        self.assertEqual(len(active), 1)
+        self.assertEqual(active[0]["evidence"][-1]["quote"], counters)
 
     def test_cannot_cite_source_before_reading_it(self):
         with self.assertRaises(ValueError):

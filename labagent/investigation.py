@@ -26,6 +26,7 @@ from .diagnostic_planner import PLAN_TOOL, validate_plan
 from .operation_history import HISTORY_TOOL, inspect_history, model_history
 from .repair_lab import REPAIR_TOOL, compare_run, discover_runs
 from .network_map import PATH_TOOL, build_map, explain_path
+from .observation_text import observation_material
 from .learning import policy as learning_policy, STEP_TOOL, validate_step
 from .investigation_prompts import system_instructions
 from .tool_workflow import run_tool_workflow
@@ -541,28 +542,26 @@ def _run_investigator(payload, sources, previous=None, completion=None, *, conve
                     observation = {"status": "awaiting_learning_review"}
                     terminal = True
                 elif connected and name in connected.bindings:
-                    if len(payload["configs"]) >= 20:
-                        raise ValueError("当前材料已满20份，请先精简材料")
                     observed = connected.execute(name, args)
-                    source_id = "mcp:" + str(len([key for key in sources if key.startswith("mcp:")]) + 1)
-                    slug = re.sub(r"[^\w-]+", "_", observed["command"])[:35]
-                    material = ("MCP-" + observed["device"] + "-" + name + "-" + slug + ".log")[:120]
+                    material, text, observed_at = observation_material(name, observed)
+                    if material not in payload["configs"] and len(payload["configs"]) >= 20:
+                        raise ValueError("当前材料已满20份，请先精简材料")
                     existing = next((key for key, value in sources.items() if value["device"] == material), None)
                     if existing:
                         source_id = existing
+                        # Keep existing citation IDs and put the new capture after carried outputs.
+                        sources.pop(source_id)
                         seen.difference_update({ref for ref in seen if ref[0] == source_id})
-                    text = safe_text(observed["text"])
+                    else:
+                        source_id = "mcp:" + str(sum(key.startswith("mcp:") for key in sources) + 1)
                     lines = text.splitlines()
                     sources[source_id] = {"source_id": source_id, "device": material, "kind": "command_output",
                         "command": observed["command"], "text": text, "lines": lines, "collected": True}
-                    payload["configs"][material] = "设备：" + observed["device"] + "\n命令：" + observed["command"] + "\n" + text
-                    # Citation lines must match the stored material exactly.
-                    sources[source_id]["text"] = payload["configs"][material]
-                    sources[source_id]["lines"] = payload["configs"][material].splitlines()
-                    seen.update((source_id, line) for line in range(1, len(sources[source_id]["lines"]) + 1))
+                    payload["configs"][material] = text
+                    seen.update((source_id, line) for line in range(1, len(lines) + 1))
                     observation = {"source_id": source_id, "device": observed["device"], "material": material,
-                        "command": observed["command"], "lines": [{"line": i, "text": row} for i, row in enumerate(sources[source_id]["lines"], 1)],
-                        "source": "mcp_device_observation", "observed_at": datetime.now(timezone.utc).isoformat()}
+                        "command": observed["command"], "lines": [{"line": i, "text": row} for i, row in enumerate(lines, 1)],
+                        "source": "mcp_device_observation", "observed_at": observed_at}
                 else:
                     observation, terminal = execute_tool(name, args, payload, sources, seen, previous_materials=previous_materials, checked_pings=latest_pings,
                                                          required_targets=(previous or {}).get("verification_targets"), diagnostic_context=diagnostic_context)
