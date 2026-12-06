@@ -263,13 +263,16 @@ class CloudRelayFlowTests(unittest.TestCase):
                 test.assertEqual(status, 200, data)
                 return data
 
-        for phase in expected:
+        for phase, capture in (("fault", "fault"), ("repaired", "repaired"), ("regressed", "fault")):
             config = self.folder / f"{phase}-mcp.json"
-            config.write_text(json.dumps({"servers": {"test": {**spec, "args": [*spec["args"], phase]}}}), encoding="utf-8")
+            config.write_text(json.dumps({"servers": {"test": {**spec, "args": [*spec["args"], capture]}}}), encoding="utf-8")
             with LabMCPTools(config) as lab, ThreadPoolExecutor(1) as worker:
                 if phase == "fault":
                     peer = Peer(self.server.lab_bridge.claim(pair["code"], lab.tools)["token"])
-                pending = worker.submit(self.request, "/api/diagnose", payload(phase, cloud.get("fault"), relay=True))
+                request = payload(capture, cloud.get("fault"), relay=True)
+                if phase == "regressed":
+                    request["configs"] = {**requirements, **cloud["repaired"]["collected_materials"]}
+                pending = worker.submit(self.request, "/api/diagnose", request)
                 for device, command in commands.items():
                     job = peer.post("/api/lab/agent/poll", {"wait": 5})["job"]
                     self.assertIsNotNone(job, f"{phase}: missing observation for {device}")
@@ -310,9 +313,19 @@ class CloudRelayFlowTests(unittest.TestCase):
         session = cloud["repaired"]["session_id"]
         status, report, _ = self.request(f"/api/sessions/{session}/report")
         self.assertEqual(status, 200, report)
+        self.assertEqual(cloud["regressed"]["session_id"], session)
+        self.assertEqual(cloud["regressed"]["status"], "needs_information")
+        regressed_checks = cloud["regressed"]["investigation"]["goal_assessment"]["checks"]
+        self.assertEqual([row["status"] for row in regressed_checks], expected["fault"])
+        self.assertIn("当前结论：继续排查", report["markdown"])
+        self.assertIn("| 2 | 4/4 | 0 | 0 |", report["markdown"])
+        self.assertIn("| 3 | 0/4 | 2 | 2 |", report["markdown"])
         self.assertIn("实验目标逐项核对", report["markdown"])
         self.assertIn("via 10.12.0.2 dev transit proto ospf", report["markdown"])
         self.assertIn("5 packets transmitted, 5 received", report["markdown"])
+        latest_ping = regressed_checks[0]["evidence"][-1]["quote"]
+        self.assertIn(", 0 received", latest_ping)
+        self.assertIn(latest_ping, report["markdown"].split("### 第3轮", 1)[1])
 
     def test_other_account_and_forged_request_cannot_select_the_paired_computer(self):
         pair=self.server.lab_bridge.create(self.user["id"],"电脑")

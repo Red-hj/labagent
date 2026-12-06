@@ -196,13 +196,14 @@ def _carried_runtime_blocks(sources, previous_materials):
     return True, _material_runtime_blocks(evidence_blocks(carried))
 
 
-def mark_stale_runtime_materials(sources, previous_materials, stale_blocks, legacy_materials=()):
+def mark_stale_runtime_materials(sources, previous_materials, stale_blocks, legacy_materials=(), *, refresh_collected=False):
     """Record carried terminal sections by content so new output in a mixed file remains usable."""
     changed, carried = _carried_runtime_blocks(sources, previous_materials)
-    if not changed and not stale_blocks and not legacy_materials:
+    if not changed and not stale_blocks and not legacy_materials and not refresh_collected:
         return False
     blocks = evidence_blocks(sources)
     mixed = {block["source_id"] for block in blocks if is_config_block(block)}
+    refreshing = False
     for source_id, ids in _material_runtime_blocks(blocks).items():
         source = sources[source_id]
         if source.get("collected"):
@@ -211,11 +212,13 @@ def mark_stale_runtime_materials(sources, previous_materials, stale_blocks, lega
         old_text = (previous_materials or {}).get(name)
         if previous_materials is not None and old_text != source["text"] and source_id not in mixed:
             continue
-        saved = ids if name in legacy_materials and old_text == source["text"] else set(stale_blocks.get(name, ()))
+        refresh = refresh_collected and name.startswith("MCP-") and old_text == source["text"]
+        refreshing |= refresh
+        saved = ids if refresh or (name in legacy_materials and old_text == source["text"]) else set(stale_blocks.get(name, ()))
         stale = ids & (saved | carried.get(source_id, set()))
         if stale:
             source["stale_runtime_blocks"] = sorted(stale)
-    return changed
+    return changed or refreshing
 
 
 def runtime_evidence_blocks(sources, previous_materials=None, *, include_history=False):

@@ -697,7 +697,10 @@ def investigate(payload, previous=None, completion=None, *, conversation=None, p
     stale_blocks = previous_state.get("stale_runtime_blocks", {})
     legacy_materials = set(previous_state.get("stale_neighbor_materials", ()))
     evidence_after = previous_state.get("runtime_evidence_after", previous_state.get("neighbor_evidence_after"))
-    if mark_stale_runtime_materials(sources, previous_materials, stale_blocks, legacy_materials):
+    refresh_collected = (bool(lab_tools.bindings if lab_tools is not None else os.environ.get("LABAGENT_MCP_CONFIG"))
+                         and bool(payload.get("learning")) and payload.get("interaction", {}).get("type") == "verify")
+    if mark_stale_runtime_materials(sources, previous_materials, stale_blocks, legacy_materials,
+                                    refresh_collected=refresh_collected):
         evidence_after = started_at
     mark_stale_runtime_messages(sources, conversation, evidence_after)
     comparisons = discover_runs(sources)
