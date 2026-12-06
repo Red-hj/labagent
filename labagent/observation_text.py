@@ -2,10 +2,11 @@
 from datetime import datetime, timezone
 import re
 
+from .connectivity import parse_ping_records
+
 SENSITIVE = re.compile(r"authentication|password|passwd|cipher|community|secret|pre-shared|api[_-]?key|authorization|bearer|sk-[a-z0-9]{12,}|BEGIN.*PRIVATE KEY", re.I)
 REDACTED_LINE = "[敏感内容已省略]"
 VOLATILE = re.compile(r"\b(?:uptime|dead timer due in|retrans timer|adjacency timer|hello timer|neighbor is up for)\b[^,]*", re.I)
-PING_STAT = re.compile(r"packet(?:\(s\)|s)?\s+(?:transmitted|received|loss)", re.I)
 
 
 def safe_line(text):
@@ -30,6 +31,7 @@ def observation_material(tool, observed):
 
 
 def observation_state(command, text):
-    if command.startswith("ping ") and (stats := tuple(line.strip() for line in text.splitlines() if PING_STAT.search(line))):
-        return stats
-    return tuple(" ".join(VOLATILE.sub("", line).split()) for line in text.splitlines() if line.strip())
+    lines = text.splitlines()
+    if command.startswith("ping ") and (records := parse_ping_records(lines, command=command)):
+        return tuple((row["target"], row.get("source_address"), row["sent"], row["received"]) for row in records)
+    return tuple(" ".join(VOLATILE.sub("", line).split()) for line in lines if line.strip())

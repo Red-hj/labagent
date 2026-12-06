@@ -19,6 +19,7 @@ from labagent.classroom import Classroom, CONFIG, DEFAULT, DEFAULT_ASSIGNMENT, I
 from labagent.device_console import ConsoleError, probe_connectivity
 from labagent.mcp_client import LabMCPTools
 from labagent.operation_history import inspect_history
+from labagent.personal import Personal
 from labagent.server import create_server
 from labagent.store import Store
 from scripts.connect_lab import Website, WatchCollector, configure_console, execute_job
@@ -93,6 +94,48 @@ class ClassroomTests(unittest.TestCase):
                 snapshot = assess(DEFAULT_ASSIGNMENT, checks, [text])
                 self.assertEqual(snapshot["checks"][3]["status"], expected)
                 self.assertEqual(snapshot["captures"][0]["lines"], text.splitlines())
+
+    def test_watch_updates_teacher_grade_when_ping_target_changes_with_the_same_counts(self):
+        tmp_parent = ROOT / "runtime/tests"
+        tmp_parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=tmp_parent) as directory:
+            store = Store(Path(directory) / "state.sqlite3")
+            classroom = Classroom(store)
+            personal = Personal(store)
+            teacher, _ = personal.authenticate({"username": "teacher", "password": "test-teacher-password"}, register=True)
+            student, _ = personal.authenticate({"username": "student", "password": "test-student-password"}, register=True)
+            with patch.dict(os.environ, {"LABAGENT_TEACHER_IDS": teacher["id"]}):
+                code = classroom.create(teacher, {**DEFAULT, "goals": DEFAULT["goals"][3:]})["code"]
+                classroom.join(student["id"], code)
+                checks = [{"device": "R1", "tool": "lab_r1", "arguments": {"command": PING}}]
+                watch = {"id": "ping-watch", "checks": checks}
+                passing = console_outputs(0, "OSPF", 5)["R1"][PING]
+                failing = console_outputs(0, "OSPF", 0)["R1"][PING]
+                lab = Mock()
+                lab.execute.side_effect = [{"text": body} for body in (
+                    passing, passing.replace("2 ms", "8 ms"), passing.replace("10.2.2.2", "10.2.2.3"), failing, passing)]
+                website = Mock()
+
+                def send_snapshot(_path, body):
+                    snapshot = classroom.prepare_snapshot(student["id"], code, checks, body["outputs"])
+                    classroom.publish(student["id"], code, snapshot)
+                    return {"received": True}
+
+                website.post.side_effect = send_snapshot
+                collector = WatchCollector(lab, website)
+                for count, expected in (
+                    (1, "passed"), (1, "passed"), (2, "needs_evidence"), (3, "failed"), (4, "passed"),
+                ):
+                    with self.subTest(status=expected):
+                        collector.next_sample = 0
+                        collector.update(watch)
+                        self.assertEqual(website.post.call_count, count)
+                        record = classroom.monitor(teacher, code)["students"][0]
+                        current = classroom.student(student["id"], code)["snapshot"]["checks"][0]
+                        self.assertEqual(current["status"], expected)
+                        self.assertEqual(record["grade"]["passed"], int(expected == "passed"))
+                        self.assertEqual(record["blocker"], None if expected == "passed" else
+                                         {"title": current["title"], "detail": current["detail"]})
 
     def test_retried_snapshot_keeps_its_timestamp_until_device_evidence_changes(self):
         tmp_parent = ROOT / "runtime/tests"
@@ -275,6 +318,16 @@ class ClassroomTests(unittest.TestCase):
                     self.assertIn("没有返回设备输出", result.result()["error"])
             self.assertEqual(student("/api/classroom/student?code=" + code)["manual"], {"1": 1})
             self.assertEqual(sample()["grade"]["passed"], 4)
+
+            original_ping = consoles["R1"].outputs[PING]
+            consoles["R1"].outputs[PING] = original_ping.replace("10.2.2.2", "10.2.2.3")
+            with ThreadPoolExecutor(1) as worker:
+                result = worker.submit(student, "/api/classroom/check", {"code": code, "goal": "4"})
+                poll = website.post("/api/lab/agent/poll", {"watch": watch["id"]})
+                self.assertTrue(execute_job(lab, website, poll["job"]))
+                self.assertIn("10.2.2.3", result.result()["text"])
+            self.assertEqual(student("/api/classroom/student?code=" + code)["manual"], {"1": 1})
+            consoles["R1"].outputs[PING] = original_ping
 
             current = console_outputs(0, "OSPF", 5)
             outputs = ["" if check["arguments"]["command"] == PING

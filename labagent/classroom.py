@@ -273,8 +273,11 @@ class Classroom:
             record = self._record(assignment, row)
             if not student:
                 snapshot = record.pop("snapshot")
-                failed = next((check for check in (snapshot or {}).get("checks", []) if check["status"] == "failed"), None)
-                record["blocker"] = {"title": failed["title"], "detail": failed["detail"]} if failed else None
+                checks = (snapshot or {}).get("checks", [])
+                blocker = next((check for check in checks if check["status"] == "failed"), None)
+                if blocker is None:
+                    blocker = next((check for check in checks if check["status"] == "needs_evidence"), None)
+                record["blocker"] = {"title": blocker["title"], "detail": blocker["detail"]} if blocker else None
                 record["updated_at"] = (snapshot or {}).get("updated_at")
                 record["devices"] = (snapshot or {}).get("devices", {})
                 record.pop("history")

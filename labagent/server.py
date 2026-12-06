@@ -33,7 +33,7 @@ from .operation_history import inspect_history
 from .rooms import Rooms, RoomConflict
 from .personal import Personal, SignInError, COOKIE, LIFETIME
 from .lab_bridge import LabBridge
-from .classroom import Classroom, DEFAULT, PRACTICE, watch_plan
+from .classroom import Classroom, DEFAULT, PRACTICE, usable_observation, watch_plan
 from .observation_text import observation_material, safe_text
 from .tasks import Tasks
 from .task_control import task_control, check_cancelled, DiagnosisCancelled
@@ -405,7 +405,8 @@ class Handler(BaseHTTPRequestHandler):
             text = safe_text(observed["text"])
             if not text.strip():
                 raise ValueError("本次检查没有返回设备输出，请确认设备状态后重试")
-            classroom.record_check(owner, code, goal_id)
+            if usable_observation({"command": observed["command"], "lines": text.splitlines()}):
+                classroom.record_check(owner, code, goal_id)
             return self.reply({"device": observed["device"], "command": observed["command"], "text": text})
         else:
             return self.reply({"error": "未找到课堂接口"}, 404)
