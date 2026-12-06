@@ -6,7 +6,7 @@ import unittest
 
 from scripts.verify_b_evidence import (ROOT, TERMINAL_COMMANDS, capture_time, check_capture, check_stage,
                                        export_capture, import_terminals, read_json, split_terminal,
-                                       CAPTURE_FILES, LAB02_INSTRUCTIONS)
+                                       CAPTURE_FILES, LAB02_INSTRUCTIONS, ROUTE_TARGETS)
 from labagent.experiment_goals import check_goals, check_route_selection, evidence_blocks
 from labagent.investigation import execute_tool, source_bundle
 
@@ -31,6 +31,20 @@ def fixture(healthy):
     for pc, target in (('PC1', '192.168.20.10'), ('PC2', '192.168.10.10')):
         received = 5 if healthy else 0
         files[f'{pc}-ping.txt'] = f'PING {target}:\n5 packet(s) transmitted\n{received} packet(s) received\n'
+    return case, files
+
+
+def static_fallback_fixture():
+    case, files = fixture(False)
+    _, restored = fixture(True)
+    for router, (_, prefix) in ROUTE_TARGETS.items():
+        network, length = prefix.split("/")
+        hop = "10.12.0.2" if router == "R1" else "10.12.0.1"
+        files[f"{router}-routes.txt"] = restored[f"{router}-routes.txt"].replace(" OSPF ", " Static ")
+        files[f"{router}-config.txt"] = case["configs"][router].replace(
+            "return", f"ip route-static {network} {length} {hop}\nreturn")
+    for pc in ("PC1", "PC2"):
+        files[f"{pc}-ping.txt"] = restored[f"{pc}-ping.txt"]
     return case, files
 
 
@@ -275,6 +289,75 @@ class BEvidenceTests(unittest.TestCase):
                     for ref in check['evidence']:
                         self.assertEqual(sources[ref['source_id']]['lines'][ref['line'] - 1], ref['quote'])
                 previous = config
+
+    def test_optional_static_fallback_is_checked_and_exported_between_the_two_captures(self):
+        base = ROOT / "runtime/tests"
+        base.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=base) as directory:
+            root = Path(directory)
+            capture, output = root / "capture", root / "upload"
+            capture.mkdir()
+            stages = {}
+            for phase, hour, count, files in (
+                    ("before", 9, 1, fixture(False)[1]),
+                    ("fallback", 10, 2, static_fallback_fixture()[1]),
+                    ("after", 11, 2, fixture(True)[1])):
+                stages[phase] = {"captured_at": f"2026-12-02T{hour:02d}:00:00+08:00", "complete_route_tables": True}
+                for router in ROUTE_TARGETS:
+                    name = f"{router}-routes.txt"
+                    files[name] = f"Routing Table : Public\nDestinations : {count} Routes : {count}\n" + files[name]
+                transcripts = root / f"{phase}-terminals"
+                transcripts.mkdir()
+                for device in ("R1", "R2", "PC1", "PC2"):
+                    text = "".join(f"<{device}>{command}\n{files[name].rstrip()}\n"
+                                   for name, (owner, command) in CAPTURE_FILES.items() if owner == device)
+                    (transcripts / f"{device}.txt").write_text(text, encoding="utf-8")
+            record = capture / "record.json"
+            meta = {"case_id": "lab_02", "source": "fixture", "environment": "synthetic tests",
+                    "stages": {phase: data for phase, data in stages.items() if phase != "fallback"}}
+            record.write_text(json.dumps(meta), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "登记 fallback"):
+                import_terminals(capture, "fallback", root / "fallback-terminals")
+            meta["stages"] = stages
+            record.write_text(json.dumps(meta), encoding="utf-8")
+            for phase in stages:
+                self.assertEqual(import_terminals(capture, phase, root / f"{phase}-terminals"), 8)
+            report = check_capture(capture)
+            self.assertEqual(report["status"], "fixture_pass", report)
+            self.assertEqual(list(report["stages"]), list(stages))
+            fallback = report["stages"]["fallback"]
+            self.assertEqual(fallback["diagnosis_status"], "fault_found")
+            self.assertEqual(fallback["full_neighbor_sources"], [])
+            self.assertTrue(all(route["protocol"] == "Static" for route in fallback["selected_routes"].values()))
+            self.assertTrue(all(row["sent"] == row["received"] == 5 for row in fallback["pings"].values()))
+            meta["source"] = "vrp_simulator"
+            record.write_text(json.dumps(meta), encoding="utf-8")
+            route = capture / "fallback/R1-routes.txt"
+            static_text = route.read_text(encoding="utf-8")
+            route.write_text(static_text.replace(" Static ", " OSPF "), encoding="utf-8")
+            wrong_protocol = check_capture(capture)
+            self.assertEqual(wrong_protocol["status"], "mismatch")
+            self.assertTrue(wrong_protocol["stages"]["fallback"]["issues"])
+            with self.assertRaisesRegex(ValueError, "仅导出"):
+                export_capture(capture, output)
+            route.write_text(static_text, encoding="utf-8")
+
+            stamp = stages["fallback"]["captured_at"]
+            stages["fallback"]["captured_at"] = stages["after"]["captured_at"]
+            record.write_text(json.dumps(meta), encoding="utf-8")
+            unchanged = check_capture(capture)
+            self.assertEqual(unchanged["status"], "pending")
+            self.assertIn("after 的采集时间必须晚于 fallback。", unchanged["issues"])
+            stages["fallback"]["captured_at"] = stamp
+            record.write_text(json.dumps(meta), encoding="utf-8")
+            export_capture(capture, output)
+            bundle = {p.name: p.read_text(encoding="utf-8") for p in (output / "fallback").iterdir()}
+            self.assertEqual(len(bundle), 9)
+            self.assertIn("采集时间：2026-12-02T02:00:00+00:00", bundle["R1-routes.log"])
+            self.assertEqual(bundle["实验说明.txt"], (output / "after/实验说明.txt").read_text(encoding="utf-8"))
+            notes = (output / "上传说明.txt").read_text(encoding="utf-8")
+            self.assertLess(notes.index("before/"), notes.index("fallback/"))
+            self.assertLess(notes.index("fallback/"), notes.index("after/"))
 
     def test_area_fault_and_recovery_evidence(self):
         before, before_files = fixture(False)

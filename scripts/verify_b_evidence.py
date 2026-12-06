@@ -21,6 +21,7 @@ from scripts.evaluate_b import assess
 
 CASES = tuple(f'lab_{i:02d}' for i in range(1, 6))
 STAGES = ('before', 'after')
+FALLBACK_STAGES = ('before', 'fallback', 'after')
 ROUTERS = ('R1', 'R2')
 TARGETS = {'PC1': '192.168.20.10', 'PC2': '192.168.10.10'}
 ROUTE_TARGETS = {'R1': (TARGETS['PC1'], '192.168.20.0/24'), 'R2': (TARGETS['PC2'], '192.168.10.0/24')}
@@ -33,6 +34,7 @@ CAPTURE_FILES.update({f'{pc}-ping.txt': (pc, f'ping {target}') for pc, target in
 RAW_FILES = tuple(CAPTURE_FILES)
 REPAIR_QUESTIONS = {
     'before': '请按实验要求核对故障阶段，指出是哪台设备的接口区域不符，并引用配置、邻居、路由表或 Ping 原文。',
+    'fallback': '这是仅用静态路由恢复连通后的新材料。请核对双向 Ping，并分别判断 OSPF 区域、邻居和路由来源目标。',
     'after': '这是同一实验修改后新采集的材料。请按实验要求复测，分别核对双端邻居、路由来源和双向 Ping。',
 }
 LAB02_INSTRUCTIONS = ('拓扑：PC1 — R1 — R2 — PC2。R1 和 R2 通过 GE0/0/0 互联。\n'
@@ -51,9 +53,11 @@ def capture_time(value):
     return stamp if stamp.utcoffset() is not None else None
 
 
-def check_stage(template, expected, files, *, healthy, require_route_evidence=False):
+def check_stage(template, expected, files, *, healthy, require_route_evidence=False, fallback=False):
     evidence = {}
-    if require_route_evidence:
+    route_protocol = 'ospf' if healthy else 'static' if fallback else None
+    ping_passes = healthy or fallback
+    if require_route_evidence or fallback:
         issues = []
         for name, (device, command) in CAPTURE_FILES.items():
             try:
@@ -99,7 +103,7 @@ def check_stage(template, expected, files, *, healthy, require_route_evidence=Fa
         pings[source] = ping
         if not ping or ping['target'] != target or ping['sent'] <= 0:
             errors.append(f'{source} 缺少发往 {target} 的唯一可解析 Ping 记录。')
-        elif (healthy and ping['received'] != ping['sent']) or (not healthy and ping['received'] != 0):
+        elif ping['received'] != (ping['sent'] if ping_passes else 0):
             errors.append(f'{source} → {target} 的收发数与本阶段预期不一致。')
         commands.append({'device': source, 'command': f'ping {target}', 'text': text})
 
@@ -126,7 +130,7 @@ def check_stage(template, expected, files, *, healthy, require_route_evidence=Fa
                 errors.append(f'{router} 未提交预期链路的邻居详情或明确的零邻居汇总。')
 
     selected = {row['device']: row['route'] for row in runtime['runtime_checks'] if row['check'] == 'route_lookup'}
-    if require_route_evidence:
+    if require_route_evidence or fallback:
         # Use the open-diagnosis verifier for actual captures: only installed entries count,
         # and a missing route counts only if the public table is demonstrably complete.
         selected = {}
@@ -139,7 +143,7 @@ def check_stage(template, expected, files, *, healthy, require_route_evidence=Fa
             elif lookup['status'] == 'observed':
                 rows = lookup['routes']
                 selected[router] = rows[0]
-                if healthy and any(row['network'] != prefix or row['protocol'].lower() != 'ospf' for row in rows):
+                if route_protocol and any(row['network'] != prefix or row['protocol'].lower() != route_protocol for row in rows):
                     errors.append(f'{router} 的等价选路中有不符合实验要求的路由。')
             else:
                 errors.append(f'{router} 路由表未证明当前选路，请保留命令、Public 表标记和完整计数。')
@@ -147,9 +151,9 @@ def check_stage(template, expected, files, *, healthy, require_route_evidence=Fa
         route = selected.get(router)
         if router not in selected:
             errors.append(f'{router} 的远端路由未能核对。')
-        elif healthy and (not route or route['network'] != prefix or route['protocol'].lower() != 'ospf'):
-            errors.append(f'{router} 未选中预期的 OSPF 路由 {prefix}。')
-        elif not healthy and route:
+        elif route_protocol and (not route or route['network'] != prefix or route['protocol'].lower() != route_protocol):
+            errors.append(f'{router} 未选中预期的 {route_protocol.upper()} 路由 {prefix}。')
+        elif not route_protocol and route:
             errors.append(f'{router} 在故障阶段仍有目标路由；请检查是否有替代路径。')
     if healthy and result['status'] != 'verified_from_observations':
         errors.append('当前观测未达到 LabAgent 复测通过条件。')
@@ -254,11 +258,14 @@ def split_terminal(device, transcript):
 
 def import_terminals(folder, phase, terminal_folder):
     """Import one phase from four terminal transcripts without altering the originals."""
-    if phase not in STAGES:
-        raise ValueError('请选择 before 或 after。')
+    if phase not in FALLBACK_STAGES:
+        raise ValueError('请选择 before、fallback 或 after。')
     meta = read_json(folder / 'record.json')
     if not isinstance(meta, dict) or meta.get('case_id') != 'lab_02':
         raise ValueError('整段终端记录导入当前用于 lab_02。')
+    stages = meta.get('stages')
+    if phase == 'fallback' and (not isinstance(stages, dict) or not isinstance(stages.get('fallback'), dict)):
+        raise ValueError('请先在 record.json 的 stages 中登记 fallback 阶段。')
     destination = folder / phase
     files = {}
     for device in (*ROUTERS, *TARGETS):
@@ -293,16 +300,19 @@ def check_capture(folder, *, snapshots=None):
     directory = ROOT / 'data/team_cases' / case_id
     fault_expected = read_json(directory / 'expected.json')
     normal_expected = {'status': 'awaiting_verification', 'findings': [], 'unknowns': []}
-    times = []
     stages = meta.get('stages', {})
     if not isinstance(stages, dict):
         raise ValueError('record.json 的 stages 须为包含 before 和 after 的对象。')
-    for phase in STAGES:
+    if 'fallback' in stages and case_id != 'lab_02':
+        raise ValueError('fallback 阶段当前仅用于 lab_02。')
+    phases = FALLBACK_STAGES if 'fallback' in stages else STAGES
+    times = {}
+    for phase in phases:
         stage_meta = stages.get(phase, {})
         if not isinstance(stage_meta, dict):
             raise ValueError(f'record.json 的 {phase} 须为包含采集时间和路由表说明的对象。')
         stamp = capture_time(stage_meta.get('captured_at'))
-        times.append(stamp)
+        times[phase] = stamp
         if stamp is None:
             report['issues'].append(f'{phase} 缺少带时区的采集时间。')
         if stage_meta.get('complete_route_tables') is not True:
@@ -323,15 +333,16 @@ def check_capture(folder, *, snapshots=None):
         missing = sorted(set(RAW_FILES) - files.keys() - unreadable)
         report['issues'].extend(f'待采集：{phase}/{name}' for name in missing)
         if not missing and not unreadable and stamp is not None and stage_meta.get('complete_route_tables') is True:
-            template = read_json(directory / ('input.json' if phase == 'before' else 'repaired.json'))
+            template = read_json(directory / ('repaired.json' if phase == 'after' else 'input.json'))
             healthy = phase == 'after' or case_id == 'lab_01'
             report['stages'][phase] = {'captured_at': stamp.isoformat(), **check_stage(
                 template, normal_expected if healthy else fault_expected, files, healthy=healthy,
-                require_route_evidence=report['source'] in REAL_SOURCES)}
+                require_route_evidence=report['source'] in REAL_SOURCES, fallback=phase == 'fallback')}
             if snapshots is not None:
                 snapshots[phase] = files
-    if all(times) and times[0] >= times[1]:
-        report['issues'].append('after 的采集时间必须晚于 before。')
+    for earlier, later in zip(phases, phases[1:]):
+        if times[earlier] is not None and times[later] is not None and times[earlier] >= times[later]:
+            report['issues'].append(f'{later} 的采集时间必须晚于 {earlier}。')
     if not report['issues']:
         bad = any(stage['issues'] for stage in report['stages'].values())
         report['status'] = 'mismatch' if bad else 'fixture_pass' if report['source'] == 'fixture' else 'recorded_observations_match'
@@ -339,7 +350,7 @@ def check_capture(folder, *, snapshots=None):
 
 
 def export_capture(folder, output):
-    """Create two upload-ready material sets after rechecking the original capture."""
+    """Create one upload-ready material set per checked capture phase."""
     snapshots = {}
     report = check_capture(folder, snapshots=snapshots)
     if report['case_id'] != 'lab_02' or report['status'] != 'recorded_observations_match':
@@ -349,7 +360,7 @@ def export_capture(folder, output):
         f'{router} 的 OSPF 邻居 Router ID {neighbors[router]} 应达到 Full。\n' for router in ROUTERS)
     # Do not place expected.json, answers, or raw originals in the website bundle.
     phases = {}
-    for phase in STAGES:
+    for phase in report['stages']:
         observed_at = capture_time(report['stages'][phase]['captured_at']).astimezone(timezone.utc).isoformat()
         materials = {'实验说明.txt': instructions}
         for name, (device, command) in CAPTURE_FILES.items():
@@ -365,10 +376,11 @@ def export_capture(folder, output):
         destination.mkdir()
         for name, content in materials.items():
             (destination / name).write_text(content, encoding='utf-8')
-    (output / '上传说明.txt').write_text(
-        '确认材料允许共享，并人工检查其中的账号、地址和设备信息后再上传。\n'
-        f'新建同一实验会话，上传 before/ 内全部材料，提问：{REPAIR_QUESTIONS["before"]}\n'
-        f'在同一会话补充 after/ 同名材料，核对这一步，提问：{REPAIR_QUESTIONS["after"]}\n', encoding='utf-8')
+    notes = ['确认材料允许共享，并人工检查其中的账号、地址和设备信息后再上传。',
+             f'新建同一实验会话，上传 before/ 内全部材料，提问：{REPAIR_QUESTIONS["before"]}']
+    notes.extend(f'在同一会话补充 {phase}/ 同名材料，核对这一步，提问：{REPAIR_QUESTIONS[phase]}'
+                 for phase in phases if phase != 'before')
+    (output / '上传说明.txt').write_text('\n'.join(notes) + '\n', encoding='utf-8')
 
 
 def local_capture(path):
@@ -385,11 +397,12 @@ def main():
     init = commands.add_parser('init', help='建立空的采集目录')
     init.add_argument('case', choices=CASES)
     init.add_argument('directory', type=Path)
+    init.add_argument('--with-fallback', action='store_true', help='为 lab_02 增加静态路由过渡阶段')
     check = commands.add_parser('check', help='核验实际采集文件并输出 verification.json')
     check.add_argument('directory', type=Path)
     ingest = commands.add_parser('import-terminals', help='将某阶段的 4 份完整终端文本拆成待核验材料')
     ingest.add_argument('directory', type=Path)
-    ingest.add_argument('phase', choices=STAGES)
+    ingest.add_argument('phase', choices=FALLBACK_STAGES)
     ingest.add_argument('terminals', type=Path, help='含 R1.txt、R2.txt、PC1.txt、PC2.txt 的本地目录')
     export = commands.add_parser('export', help='核验 lab_02 实采并导出首页材料')
     export.add_argument('directory', type=Path)
@@ -397,13 +410,16 @@ def main():
     args = cli.parse_args()
     folder = local_capture(args.directory)
     if args.task == 'init':
+        if args.with_fallback and args.case != 'lab_02':
+            cli.error('--with-fallback 当前仅用于 lab_02。')
+        phases = FALLBACK_STAGES if args.with_fallback else STAGES
         folder.mkdir(parents=True, exist_ok=False)
-        for phase in STAGES:
+        for phase in phases:
             (folder / phase).mkdir()
         record = {'case_id': args.case, 'source': None, 'environment': '', 'stages': {
-            phase: {'captured_at': None, 'complete_route_tables': False} for phase in STAGES}}
+            phase: {'captured_at': None, 'complete_route_tables': False} for phase in phases}}
         (folder / 'record.json').write_text(json.dumps(record, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-        print(f'采集目录：{folder}\nbefore 和 after 各保存：\n' + '\n'.join(RAW_FILES))
+        print(f'采集目录：{folder}\n{"、".join(phases)} 各保存：\n' + '\n'.join(RAW_FILES))
         return 0
     if args.task == 'export':
         try:

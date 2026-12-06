@@ -21,7 +21,7 @@ from labagent.store import Store
 from scripts.connect_lab import execute_job, WatchCollector
 from scripts.verify_b_evidence import CAPTURE_FILES, LAB02_INSTRUCTIONS, ROUTE_TARGETS, observation_material
 import test_lab_bridge as bridge_fixture
-from test_b_evidence import fixture as vrp_fixture
+from test_b_evidence import fixture as vrp_fixture, static_fallback_fixture
 from test_linux_retest import INSTRUCTIONS, criteria, material_payload
 from test_mcp_learning import ENV, fixture_spec, call, step
 
@@ -407,17 +407,7 @@ class CloudRelayFlowTests(unittest.TestCase):
         }
         staged = {}
         for phase in expected:
-            case, files = vrp_fixture(phase == "fixed")
-            if phase == "static":
-                _, restored = vrp_fixture(True)
-                for router, (_, prefix) in ROUTE_TARGETS.items():
-                    hop = "10.12.0.2" if router == "R1" else "10.12.0.1"
-                    network, length = prefix.split("/")
-                    files[f"{router}-routes.txt"] = restored[f"{router}-routes.txt"].replace(" OSPF ", " Static ")
-                    files[f"{router}-config.txt"] = case["configs"][router].replace(
-                        "return", f"ip route-static {network} {length} {hop}\nreturn")
-                for pc in ("PC1", "PC2"):
-                    files[f"{pc}-ping.txt"] = restored[f"{pc}-ping.txt"]
+            _, files = static_fallback_fixture() if phase == "static" else vrp_fixture(phase == "fixed")
             count = 1 if phase == "fault" else 2
             for router in ROUTE_TARGETS:
                 files[f"{router}-routes.txt"] = (
