@@ -7,6 +7,7 @@ import time
 ready = False
 phase = sys.argv[1] if len(sys.argv) > 1 else None
 captures = Path(__file__).resolve().parents[2] / "data/team_cases/lab_02/map_materials"
+transcripts = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")) if phase == "transcripts" else None
 
 
 def replay(device, command, capture_phase):
@@ -44,6 +45,10 @@ for line in sys.stdin:
         elif command == "slow":
             time.sleep(2)
             send({"id": request_id, "result": {"content": [{"type": "text", "text": "late"}]}})
+        elif transcripts is not None:
+            text = transcripts.get(device, {}).get(command)
+            send({"id": request_id, "result": {"isError": text is None,
+                  "content": [{"type": "text", "text": text if text is not None else "Capture unavailable"}]}})
         elif phase in {"fault", "repaired"}:
             commands = {"R1": "ip route show table main", "R2": "ip route show table main",
                         "PC1": "ping -n -c 5 -i 0.2 -W 1 -w 8 192.168.20.10",
