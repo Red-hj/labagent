@@ -1,7 +1,7 @@
 """Check collected before/after evidence for the five two-router OSPF labs."""
 import argparse
 from codecs import BOM_UTF16_BE, BOM_UTF16_LE
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
@@ -9,10 +9,12 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from labagent.connectivity import address_literal
 from labagent.device_console import clean_terminal_text
 from labagent.engine import diagnose, fingerprint, validate
 from labagent.experiment_goals import check_route_selection, evidence_blocks
 from labagent.investigation import safe_text, source_bundle
+from labagent.observation_text import observation_header
 from labagent.operation_history import prompt_info
 from labagent.runtime_parser import normalize_outputs, parse_neighbors, parse_ping, parse_routes, zero_vrp_peer_lines
 from scripts.evaluate_b import assess
@@ -36,8 +38,7 @@ REPAIR_QUESTIONS = {
 LAB02_INSTRUCTIONS = ('拓扑：PC1 — R1 — R2 — PC2。R1 和 R2 通过 GE0/0/0 互联。\n'
                       'R1、R2 的 GE0/0/0 互联接口统一使用 Area 0。\n'
                       'PC1 必须 Ping 通 PC2 的 192.168.20.10；PC2 必须 Ping 通 PC1 的 192.168.10.10。\n'
-                      'R1 到 192.168.20.0/24 的路由必须来自 OSPF；R2 到 192.168.10.0/24 的路由必须来自 OSPF。\n'
-                      '检查两端的互联 OSPF 邻居是否为 Full。\n')
+                      'R1 到 192.168.20.0/24 的路由必须来自 OSPF；R2 到 192.168.10.0/24 的路由必须来自 OSPF。\n')
 
 
 def capture_time(value):
@@ -61,7 +62,8 @@ def check_stage(template, expected, files, *, healthy, require_route_evidence=Fa
                 issues.append(str(error))
         if issues:
             return {'config_fingerprint': None, 'config_match': None, 'diagnosis_status': 'needs_information',
-                    'full_neighbor_sources': [], 'selected_routes': {}, 'pings': {}, 'issues': issues}
+                    'full_neighbor_sources': [], 'full_neighbor_router_ids': {},
+                    'selected_routes': {}, 'pings': {}, 'issues': issues}
 
     payload = {**template, 'configs': {r: files[f'{r}-config.txt'] for r in ROUTERS}, 'use_llm': False}
     static = diagnose(payload, _explain=False)
@@ -110,9 +112,12 @@ def check_stage(template, expected, files, *, healthy, require_route_evidence=Fa
     result = diagnose(prepared, _runtime=runtime, _explain=False)
     neighbors = prepared['observations'].get('neighbors', [])
     mapped = [row for item in neighbors if item['link_id'] == 'r1-r2' for row in item['evidence']]
-    full = {row['device'] for row in mapped if row['state'].lower() == 'full'}
-    if healthy and (len(mapped) != 2 or full != set(ROUTERS)):
-        errors.append('恢复阶段需要 R1、R2 各一条与互联链路匹配的 Full 邻居。')
+    full = {row['device']: row['router_id'] for row in mapped if row['state'].lower() == 'full'}
+    if healthy:
+        if len(mapped) != 2 or full.keys() != set(ROUTERS):
+            errors.append('恢复阶段需要 R1、R2 各一条与互联链路匹配的 Full 邻居。')
+        elif len(set(full.values())) != 2 or any(address_literal(rid) != rid for rid in full.values()):
+            errors.append('恢复阶段两端的 Full 邻居须各有有效且不同的对端 Router ID。')
     if not healthy and full:
         errors.append('故障阶段仍观察到预期链路的 Full 邻居。')
     if not healthy:
@@ -149,7 +154,8 @@ def check_stage(template, expected, files, *, healthy, require_route_evidence=Fa
     if healthy and result['status'] != 'verified_from_observations':
         errors.append('当前观测未达到 LabAgent 复测通过条件。')
     return {'config_fingerprint': digest, 'config_match': config_match, 'diagnosis_status': result['status'],
-            'full_neighbor_sources': sorted(full), 'selected_routes': selected, 'pings': pings, 'issues': errors}
+            'full_neighbor_sources': sorted(full), 'full_neighbor_router_ids': full,
+            'selected_routes': selected, 'pings': pings, 'issues': errors}
 
 
 def read_json(path):
@@ -179,7 +185,7 @@ def matches_capture_command(expected, actual):
     return False
 
 
-def observation_material(device, command, raw):
+def observation_material(device, command, raw, *, observed_at=None):
     # Keep a real prompt and supply one for standalone bodies.
     text = safe_text(raw).rstrip()
     lines = text.splitlines()
@@ -202,7 +208,8 @@ def observation_material(device, command, raw):
         has_command = True
     if not has_command and not any(line.lstrip().startswith(f'<{device}>') for line in lines):
         lines.insert(0, f'<{device}>{command}')
-    return '\n'.join(lines) + '\n'
+    header = observation_header(device, command, observed_at) if observed_at else ''
+    return header + '\n'.join(lines) + '\n'
 
 
 def split_terminal(device, transcript):
@@ -337,19 +344,18 @@ def export_capture(folder, output):
     report = check_capture(folder, snapshots=snapshots)
     if report['case_id'] != 'lab_02' or report['status'] != 'recorded_observations_match':
         raise ValueError('仅导出通过核验的 lab_02 华为设备或仿真实采。夹具与待采集目录不能导出。')
+    neighbors = report['stages']['after']['full_neighbor_router_ids']
+    instructions = LAB02_INSTRUCTIONS + ''.join(
+        f'{router} 的 OSPF 邻居 Router ID {neighbors[router]} 应达到 Full。\n' for router in ROUTERS)
     # Do not place expected.json, answers, or raw originals in the website bundle.
     phases = {}
     for phase in STAGES:
-        materials = {'实验说明.txt': LAB02_INSTRUCTIONS}
-        for router in ROUTERS:
-            files = {part: snapshots[phase][f'{router}-{part}.txt']
-                     for part in ('config', 'ospf', 'routes')}
-            materials[f'{router}.cfg'] = observation_material(router, 'display current-configuration', files['config'])
-            materials[f'{router}-ospf.log'] = observation_material(router, 'display ospf peer', files['ospf'])
-            materials[f'{router}-routes.log'] = observation_material(router, 'display ip routing-table', files['routes'])
-        for device, target in TARGETS.items():
-            raw = snapshots[phase][f'{device}-ping.txt']
-            materials[f'{device}-ping.log'] = observation_material(device, f'ping {target}', raw)
+        observed_at = capture_time(report['stages'][phase]['captured_at']).astimezone(timezone.utc).isoformat()
+        materials = {'实验说明.txt': instructions}
+        for name, (device, command) in CAPTURE_FILES.items():
+            upload_name = f'{device}.cfg' if command == 'display current-configuration' else f'{Path(name).stem}.log'
+            materials[upload_name] = observation_material(device, command, snapshots[phase][name],
+                                                          observed_at=observed_at)
         phases[phase] = materials
     if output.is_relative_to(folder):
         raise ValueError('导出目录须与原始采集目录分开。')

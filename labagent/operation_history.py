@@ -2,6 +2,7 @@
 import re
 
 from .device_console import VRP_VIEW_SUFFIX
+from .observation_text import REDACTED_LINE
 
 TIME = re.compile(r"^\s*\[?(\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?)\]?\s*")
 VRP = re.compile(r"^\s*(?:<([^>]+)>|\[([^\]]+)\])\s*(.*)$")
@@ -28,6 +29,8 @@ def time_label(seconds, *, precise=False):
 
 
 def prompt_info(text):
+    if text.strip() == REDACTED_LINE:
+        return None
     match = VRP.match(text)
     if match:
         inner = match[1] or match[2]
@@ -76,7 +79,7 @@ def parse_source(source):
     events, pending = [], None
     current_time = None
     for number, original in enumerate(source["lines"], 1):
-        if original == "[敏感内容已省略]":
+        if original == REDACTED_LINE:
             pending = None
             continue
         text = ANSI.sub("", original).replace("\r", "")

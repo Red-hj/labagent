@@ -8,7 +8,7 @@ from scripts.verify_b_evidence import (ROOT, TERMINAL_COMMANDS, capture_time, ch
                                        export_capture, import_terminals, read_json, split_terminal,
                                        CAPTURE_FILES, LAB02_INSTRUCTIONS)
 from labagent.experiment_goals import check_goals, check_route_selection, evidence_blocks
-from labagent.investigation import source_bundle
+from labagent.investigation import execute_tool, source_bundle
 
 
 LAB = ROOT / 'data/team_cases/lab_02'
@@ -52,8 +52,8 @@ class BEvidenceTests(unittest.TestCase):
             ("reachability", "PC2", "192.168.10.10", "", 3),
             ("route_protocol", "R1", "192.168.20.0/24", "OSPF", 4),
             ("route_protocol", "R2", "192.168.10.0/24", "OSPF", 4),
-            ("ospf_neighbor", "R1", "2.2.2.2", "Full", 6),
-            ("ospf_neighbor", "R2", "1.1.1.1", "Full", 7),
+            ("ospf_neighbor", "R1", "2.2.2.2", "Full", 5),
+            ("ospf_neighbor", "R2", "1.1.1.1", "Full", 6),
         )
         goals = [{"id": f"{kind}:{device}", "title": f"{device} {target}", "kind": kind, "device": device,
                   "target": target, "expected": expected,
@@ -186,9 +186,12 @@ class BEvidenceTests(unittest.TestCase):
                 for router in ('R1', 'R2'):
                     count = 2 if healthy else 1
                     files[f'{router}-routes.txt'] = f'Routing Table : Public\nDestinations : {count} Routes : {count}\n' + files[f'{router}-routes.txt']
+                for name in ('R2-config.txt', 'R1-ospf.txt'):
+                    files[name] = files[name].replace('2.2.2.2', '2.2.2.22')
                 terminals = root / (phase + '-terminals')
                 terminals.mkdir()
-                files['R1-config.txt'] += '# sample-password remove-this-value\n'
+                files['R1-config.txt'] = files['R1-config.txt'].replace(
+                    '\nreturn\n', '\n# sample-password remove-this-value\nreturn\n')
                 for router in ('R1', 'R2'):
                     (terminals / f'{router}.txt').write_text(''.join(
                         f'<{router}>{command}\n' + files[f'{router}-{kind}.txt']
@@ -230,10 +233,49 @@ class BEvidenceTests(unittest.TestCase):
             self.assertEqual({p.name for p in (output / 'before').iterdir()}, {p.name for p in (output / 'after').iterdir()})
             self.assertEqual(len(list((output / 'after').iterdir())), 9)
             self.assertNotIn('remove-this-value', (output / 'after/R1.cfg').read_text(encoding='utf-8'))
-            for phase, status in (('before', 'no_match'), ('after', 'observed')):
+            previous = None
+            context = {}
+            for phase, status, hour, passes in (('before', 'no_match', '01', 1), ('after', 'observed', '02', 8)):
                 config = {p.name: p.read_text(encoding='utf-8') for p in (output / phase).iterdir()}
-                self.assertTrue(config['PC1-ping.log'].startswith('<PC1>ping 192.168.20.10\n'))
-                self.assertEqual(check_route_selection('R1', '192.168.20.10', evidence_blocks(source_bundle({'configs': config})[0]))['status'], status)
+                for name, body in config.items():
+                    if name != '实验说明.txt':
+                        self.assertEqual(body.splitlines()[2], f'采集时间：2026-11-19T{hour}:00:00+00:00')
+                self.assertEqual(config['PC1-ping.log'].splitlines()[3], '<PC1>ping 192.168.20.10')
+                payload = {'configs': config}
+                sources, _ = source_bundle(payload, previous_materials=previous)
+                self.assertEqual(check_route_selection('R1', '192.168.20.10', evidence_blocks(sources))['status'], status)
+                rubric = next(source for source in sources.values() if source['device'] == '实验说明.txt')
+                rubric_id = rubric['source_id']
+                seen = set()
+                execute_tool('read_source', {'source_id': rubric_id, 'start_line': 1, 'end_line': 6}, payload, sources, seen)
+                if previous is None:
+                    specs = (
+                        ('reachability', 'PC1', '192.168.20.10', '', 3),
+                        ('reachability', 'PC2', '192.168.10.10', '', 3),
+                        ('route_protocol', 'R1', '192.168.20.0/24', 'OSPF', 4),
+                        ('route_protocol', 'R2', '192.168.10.0/24', 'OSPF', 4),
+                        ('ospf_neighbor', 'R1', '2.2.2.22', 'Full', 5),
+                        ('ospf_neighbor', 'R2', '1.1.1.1', 'Full', 6),
+                    )
+                    args = {'goals': [
+                        {'id': f'{kind}:{device}', 'title': f'{device} {target}', 'kind': kind, 'device': device,
+                         'target': target, 'expected': expected, 'instruction': {'source_id': rubric_id, 'line': line}}
+                        for kind, device, target, expected, line in specs
+                    ]}
+                else:
+                    self.assertEqual(config['实验说明.txt'], previous['实验说明.txt'])
+                    args = {}
+                assessment, _ = execute_tool('check_experiment_goals', args, payload, sources, seen,
+                                             previous_materials=previous, diagnostic_context=context)
+                statuses = [check['status'] for check in assessment['checks']]
+                self.assertEqual(statuses.count('passed'), passes, assessment)
+                self.assertEqual(statuses.count('failed'), 8 - passes, assessment)
+                for check in assessment['checks']:
+                    self.assertTrue(check['evidence'])
+                    for ref in check['evidence']:
+                        self.assertEqual(sources[ref['source_id']]['lines'][ref['line'] - 1], ref['quote'])
+                previous = config
+
     def test_area_fault_and_recovery_evidence(self):
         before, before_files = fixture(False)
         after, after_files = fixture(True)
@@ -258,6 +300,14 @@ class BEvidenceTests(unittest.TestCase):
         result = check_stage(case, NORMAL, files, healthy=True)
         self.assertTrue(any('PC2 缺少' in item for item in result['issues']))
         self.assertTrue(any('各一条' in item for item in result['issues']))
+
+    def test_recovery_rejects_duplicate_or_invalid_router_ids(self):
+        case, files = fixture(True)
+        for router_id in ('1.1.1.1', '256.2.2.2'):
+            with self.subTest(router_id=router_id):
+                wrong_id = {**files, 'R1-ospf.txt': files['R1-ospf.txt'].replace('2.2.2.2', router_id)}
+                result = check_stage(case, NORMAL, wrong_id, healthy=True)
+                self.assertTrue(any('有效且不同的对端 Router ID' in issue for issue in result['issues']))
 
     def test_unknown_neighbor_text_is_not_proof_of_failure(self):
         case, files = fixture(False)
