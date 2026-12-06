@@ -361,6 +361,45 @@ class SessionRecoveryTests(unittest.TestCase):
         self.assertEqual(changed["investigation"]["learning"]["stage"], "observe")
         self.assertNotEqual(changed["status"], "verified_from_observations")
 
+    def test_guided_ospf_uses_current_evidence_once_during_a_model_outage(self):
+        request = {**goal_payload(0), "learning": {"level": 1}}
+        self.completion = lambda _: call("submit_learning_step", learning_step(stage="observe"))
+        first = self.run_round(request)
+        answer = "R1 完整路由表里只有直连路由"
+        followup = {**request, "session_id": first["session_id"],
+                    "interaction": {"type": "ask", "message": answer}}
+
+        self.completion = Mock(side_effect=ModelError("timeout"))
+        result = self.run_round(followup)
+        self.completion.assert_called_once()
+        self.assertEqual(result["llm"]["status"], "ok")
+        self.assertEqual(result["llm"]["model_status"], "unavailable")
+        self.assertEqual(result["llm"]["error_code"], "timeout")
+        self.assertEqual(result["llm"]["guidance_source"], "experiment_evidence")
+        guidance = result["investigation"]["learning"]
+        self.assertEqual(guidance["action"], "在 R3 执行 display ospf interface。")
+        self.assertEqual(guidance["evidence"][0]["quote"], answer)
+        self.assertTrue(any(ref["device"] == "R1-运行.log" and "0 packet" in ref["quote"]
+                            for ref in guidance["evidence"]))
+
+        revised = deepcopy(followup)
+        revised["configs"]["R3.cfg"] = revised["configs"]["R3.cfg"].replace(
+            "interface LoopBack0", "interface LoopBack0\n description Rechecked")
+        new_rubric = deepcopy(followup)
+        new_rubric["configs"]["实验说明.txt"] += "\n要求：R2 也必须能访问 10.3.3.3。"
+        for name, submission, error in (
+            ("old-ping", revised, "timeout"),
+            ("rubric", new_rubric, "timeout"),
+            ("unrelated", {**followup, "interaction": {"type": "ask", "message": "什么是 OSPF？"}}, "timeout"),
+            ("credentials", followup, "authentication_failed"),
+        ):
+            with self.subTest(name=name):
+                self.completion = Mock(side_effect=ModelError(error))
+                with self.assertRaisesRegex(ValueError, "模型暂时未能完成"):
+                    self.run_round(submission)
+                self.completion.assert_called_once()
+        self.assertEqual(len(self.store.history(first["session_id"])["attempts"]), 2)
+
     def test_guided_step_reviews_single_check_and_keeps_explicit_rubric(self):
         question = "按实验说明排查R1到10.3.3.3的访问，并核对OSPF要求。"
         request = {**goal_payload(0), "question": question, "learning": {"level": 1}}

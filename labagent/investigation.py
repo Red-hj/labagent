@@ -283,7 +283,7 @@ def _submit_hypotheses(args, payload, sources, seen, *, previous_materials=None,
     repair = (checked_frr_area_repair(assessment, sources)
               if not route_table_answer and args.get("outcome", "investigating") in {"investigating", "ready_for_retest"}
               and asks_for_repair else None)
-    pending_config = (pending_ospf_loopback_evidence(sources, assessment)
+    pending_config = (pending_ospf_loopback_evidence(sources, assessment, previous_materials)
                       if not repair and not route_table_answer and asks_for_diagnosis
                       and args.get("outcome", "investigating") in {"investigating", "ready_for_retest"} else None)
     if grounded := repair or pending_config:
@@ -453,6 +453,21 @@ def _run_investigator(payload, sources, previous=None, completion=None, *, conve
                 "engine_state": {"goal_assessment": assess_goals(diagnostic_context, sources, seen, payload, previous_materials)}}
     round_limit = 6
     guided_followup = active_learning and payload.get("interaction", {}).get("type") == "ask"
+
+    def guided_evidence_fallback(model_status):
+        if not guided_followup or not goal_checks or active_learning["level"] >= 3:
+            return None
+        assessment = assess_goals(diagnostic_context, sources, seen, payload, previous_materials)
+        if assessment.get("review_required"):
+            return None
+        guidance = ospf_loopback_followup(sources, assessment, previous_materials)
+        if not guidance:
+            return None
+        seen.update((ref["source_id"], ref["line"]) for ref in guidance["evidence"])
+        result = _review_learning(guidance, active_learning, assessment, sources, seen, payload, previous_materials)
+        return {"status": "ok", "model_status": model_status, "guidance_source": "experiment_evidence",
+                "investigation": result, **info()}
+
     submission_only = False
     calls, outcome, pending_learning, pending_item = [], None, None, None
     approved_tools = {tool["function"]["name"] for tool in available_tools}
@@ -608,16 +623,9 @@ def _run_investigator(payload, sources, previous=None, completion=None, *, conve
         workflow = run_tool_workflow(select_check, execute_check, review=review_learning_step if active_learning else None,
                                      limit=round_limit)
         check_cancelled()
-        if guided_followup and goal_checks and active_learning["level"] < 3:
-            model_status = outcome["status"] if outcome else "step_limit"
-            if model_status in {"step_limit", "no_evidence"}:
-                assessment = assess_goals(diagnostic_context, sources, seen, payload, previous_materials)
-                if guidance := ospf_loopback_followup(sources, assessment):
-                    seen.update((ref["source_id"], ref["line"]) for ref in guidance["evidence"])
-                    result = _review_learning(guidance, active_learning, assessment, sources, seen,
-                                              payload, previous_materials)
-                    outcome = {"status": "ok", "model_status": model_status, "guidance_source": "experiment_evidence",
-                               "investigation": result, **info()}
+        model_status = outcome["status"] if outcome else "step_limit"
+        if model_status in {"step_limit", "no_evidence"}:
+            outcome = guided_evidence_fallback(model_status) or outcome
         if outcome is not None:
             outcome["tool_workflow"] = workflow
             if connected:
@@ -632,6 +640,16 @@ def _run_investigator(payload, sources, previous=None, completion=None, *, conve
     except ModelError as error:
         if error.call is not None:
             metadata.append({"round": len(metadata) + 1, **error.call})
+        if error.code in {"timeout", "network_error", "provider_unavailable", "rate_limited"}:
+            try:
+                check_cancelled()
+                if fallback := guided_evidence_fallback("unavailable"):
+                    fallback["error_code"] = error.code
+                    if connected:
+                        fallback["mcp_warnings"] = connected.warnings
+                    return fallback
+            except DiagnosisCancelled as cancelled:
+                return {"status": "cancelled", "message": str(cancelled), **info()}
         return {"status": "unavailable", **error.as_dict(), **info()}
     except Exception:
         return {"status": "unavailable", "error_code": "invalid_response", "message": "开放排查未完成，材料和已有工具记录已保留。", **info()}

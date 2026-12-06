@@ -591,9 +591,9 @@ def complete_config(block):
     return last == "return" or last == "end" and any(re.match(r"\s*frr version\s+", line, re.I) for line in block["lines"])
 
 
-def _missing_ospf_endpoint_evidence(sources, assessment):
+def _missing_ospf_endpoint_evidence(sources, assessment, previous_materials=None):
     """Find a failed Ping whose destination interface only has a configuration excerpt."""
-    pings, _, _ = submitted_pings(sources)
+    pings, _, _ = submitted_pings(sources, previous_materials)
     failed_pings = [row for row in pings if not row["passed"]]
     if len(failed_pings) != 1 or len(pings) != 1:
         return None
@@ -607,7 +607,7 @@ def _missing_ospf_endpoint_evidence(sources, assessment):
     if not goal_source:
         return None
     blocks = evidence_blocks(sources)
-    runtime = runtime_evidence_blocks(sources)
+    runtime = runtime_evidence_blocks(sources, previous_materials)
     for check in assessment.get("checks", []):
         if check["status"] != "failed" or check["kind"] == "reachability":
             continue
@@ -641,9 +641,9 @@ def _missing_ospf_endpoint_evidence(sources, assessment):
     return failed_pings[0], device, port
 
 
-def pending_ospf_loopback_evidence(sources, assessment):
+def pending_ospf_loopback_evidence(sources, assessment, previous_materials=None):
     """Separate observed loss from a missing OSPF stanza in an explicit device excerpt."""
-    missing = _missing_ospf_endpoint_evidence(sources, assessment)
+    missing = _missing_ospf_endpoint_evidence(sources, assessment, previous_materials)
     if not missing:
         return None
     ping, device, port = missing
@@ -656,12 +656,12 @@ def pending_ospf_loopback_evidence(sources, assessment):
                                    "why": f"确认 {target} 所在接口是否已加入 OSPF"}]}
 
 
-def ospf_loopback_followup(sources, assessment):
+def ospf_loopback_followup(sources, assessment, previous_materials=None):
     """Continue a reported direct-only routing table check from the submitted Ping and config."""
     lines = sources.get("message:current", {}).get("lines", [])
     if len(lines) != 1:
         return None
-    missing = _missing_ospf_endpoint_evidence(sources, assessment)
+    missing = _missing_ospf_endpoint_evidence(sources, assessment, previous_materials)
     if not missing:
         return None
     ping, device, port = missing
@@ -670,7 +670,9 @@ def ospf_loopback_followup(sources, assessment):
     if not re.fullmatch(report, lines[0].strip(), re.I):
         return None
     evidence = [{"source_id": "message:current", "line": 1}]
-    evidence.extend({"source_id": row["source_id"], "line": row["line"]} for row in ping["evidence"][:3])
+    ping_evidence = ping["evidence"]
+    rows = dict.fromkeys((row["source_id"], row["line"]) for row in [*ping_evidence[:1], *ping_evidence[-2:]])
+    evidence.extend({"source_id": source_id, "line": line} for source_id, line in rows)
     return {"stage": "observe", "current_step": f"核对 {device.name} 的 {port.name} 是否参与 OSPF",
             "explanation": (f"你报告 {source} 的路由表只有直连路由。已提交的 Ping 原文显示到 {ping['target']} "
                             f"发 {ping['sent']} 收 {ping['received']}。目标接口目前只有配置摘录，先查它的 OSPF 状态。"),
