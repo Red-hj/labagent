@@ -15,6 +15,7 @@ from labagent.cloud_workflow import CloudWorkflow
 from labagent.lab_relay import RelayLabTools
 from labagent.material_service import MaterialService
 from labagent.mcp_client import LabMCPTools, MCPError
+from labagent.model import ModelError
 from labagent.server import create_server
 from labagent.store import Store
 from scripts.connect_lab import execute_job
@@ -264,14 +265,44 @@ class CloudRelayFlowTests(unittest.TestCase):
                 return data
 
         for phase, capture in (("fault", "fault"), ("repaired", "repaired"), ("regressed", "fault")):
+            request = payload(capture, cloud.get("fault"), relay=True)
+            if phase == "regressed":
+                request["configs"] = {**requirements, **cloud["repaired"]["collected_materials"]}
+                observed_at = self.server.lab_bridge.clock()
+                with patch.object(self.server.lab_bridge, "clock", return_value=observed_at + 36), \
+                        patch("labagent.investigation.chat_completion", side_effect=ModelError("timeout")):
+                    self.assertEqual(self.server.lab_bridge.status(self.user["id"])["state"], "offline")
+                    status, offline, _ = self.request("/api/diagnose", request)
+                self.assertEqual(status, 200, offline)
+                self.assertFalse(offline["collected_materials"])
+                self.assertEqual(offline["llm"]["model_status"], "unavailable")
+                self.assertEqual(offline["investigation"]["learning"]["stage"], "observe")
+                self.assertEqual(offline["investigation"]["learning"]["current_step"], "补充本轮运行输出")
+                self.assertEqual(offline["investigation"]["pending_requests"][0]["device"], "PC1")
+                self.assertEqual(offline["status"], "needs_information")
+                self.assertTrue(all(check["status"] == "needs_evidence"
+                                    for check in offline["investigation"]["goal_assessment"]["checks"]))
+
+                def time_out_after_capture(messages, **options):
+                    if messages[-1]["role"] == "tool":
+                        raise ModelError("timeout")
+                    return complete(messages, **options)
+
+                with patch("labagent.lab_relay.build_opener") as factory, \
+                        patch("labagent.investigation.chat_completion", side_effect=time_out_after_capture):
+                    factory.return_value.open.side_effect = TimeoutError
+                    status, interrupted, _ = self.request("/api/diagnose", request)
+                self.assertEqual(status, 200, interrupted)
+                self.assertEqual(interrupted["status"], "needs_information")
+                self.assertFalse(interrupted["collected_materials"])
+                self.assertEqual(interrupted["investigation"]["learning"]["stage"], "observe")
+                captures = [tool for tool in interrupted["llm"]["tool_trace"] if tool["tool"].startswith("lab_test_")]
+                self.assertEqual([tool["status"] for tool in captures], ["rejected"] * 4)
             config = self.folder / f"{phase}-mcp.json"
             config.write_text(json.dumps({"servers": {"test": {**spec, "args": [*spec["args"], capture]}}}), encoding="utf-8")
             with LabMCPTools(config) as lab, ThreadPoolExecutor(1) as worker:
                 if phase == "fault":
                     peer = Peer(self.server.lab_bridge.claim(pair["code"], lab.tools)["token"])
-                request = payload(capture, cloud.get("fault"), relay=True)
-                if phase == "regressed":
-                    request["configs"] = {**requirements, **cloud["repaired"]["collected_materials"]}
                 pending = worker.submit(self.request, "/api/diagnose", request)
                 for device, command in commands.items():
                     job = peer.post("/api/lab/agent/poll", {"wait": 5})["job"]
@@ -319,13 +350,15 @@ class CloudRelayFlowTests(unittest.TestCase):
         self.assertEqual([row["status"] for row in regressed_checks], expected["fault"])
         self.assertIn("当前结论：继续排查", report["markdown"])
         self.assertIn("| 2 | 4/4 | 0 | 0 |", report["markdown"])
-        self.assertIn("| 3 | 0/4 | 2 | 2 |", report["markdown"])
+        self.assertIn("| 3 | 0/4 | 0 | 4 |", report["markdown"])
+        self.assertIn("| 4 | 0/4 | 0 | 4 |", report["markdown"])
+        self.assertIn("| 5 | 0/4 | 2 | 2 |", report["markdown"])
         self.assertIn("实验目标逐项核对", report["markdown"])
         self.assertIn("via 10.12.0.2 dev transit proto ospf", report["markdown"])
         self.assertIn("5 packets transmitted, 5 received", report["markdown"])
         latest_ping = regressed_checks[0]["evidence"][-1]["quote"]
         self.assertIn(", 0 received", latest_ping)
-        self.assertIn(latest_ping, report["markdown"].split("### 第3轮", 1)[1])
+        self.assertIn(latest_ping, report["markdown"].split("### 第5轮", 1)[1])
 
     def test_other_account_and_forged_request_cannot_select_the_paired_computer(self):
         pair=self.server.lab_bridge.create(self.user["id"],"电脑")

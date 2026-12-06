@@ -73,6 +73,7 @@ SUBMIT_HYPOTHESES_TOOL = {"type": "function", "function": {"name": "submit_hypot
 
 
 tool_registry = ToolRegistry()
+TRANSIENT_MODEL_ERRORS = {"timeout", "network_error", "provider_unavailable", "rate_limited"}
 
 
 @tool_registry.register(GOAL_TOOL, "正在核对实验目标与协议要求")
@@ -414,6 +415,43 @@ def _verified_learning_retest(payload, sources, previous, previous_materials, *,
             "investigation": observation, "evidence_tools_used": True, "tool_trace": [], "calls": []}
 
 
+def _pending_capture_retest(model, payload, sources, previous, previous_materials):
+    status = model["status"]
+    if status not in {"not_configured", "step_limit", "no_evidence"} and not (
+            status == "unavailable" and model.get("error_code") in TRANSIENT_MODEL_ERRORS):
+        return None
+    prior = (previous or {}).get("goal_assessment", {})
+    if not prior.get("criteria") or not any(
+            source["device"].startswith("MCP-") and source.get("stale_runtime_blocks") for source in sources.values()):
+        return None
+    seen = set()
+    assessment = assess_goals(prior, sources, seen, payload, previous_materials)
+    missing = next((check for check in assessment["checks"]
+                    if check["status"] == "needs_evidence"
+                    and check["kind"] in {"reachability", "route_protocol", "ospf_neighbor"}), None)
+    if not missing or not _same_goal_instructions(assessment, sources, previous_materials):
+        return None
+    try:
+        check_cancelled()
+    except DiagnosisCancelled as error:
+        return {**model, "status": "cancelled", "message": str(error)}
+    instruction = missing["instruction"]
+    location = instruction["source_id"], instruction["line"]
+    seen.add(location)
+    request = missing["request"]
+    information = "OSPF 邻居表" if missing["kind"] == "ospf_neighbor" else request["information"]
+    step = {"stage": "observe", "current_step": "补充本轮运行输出",
+            "explanation": "此前的实验记录已保存。本轮需要新的运行输出，才能继续核对实验目标。",
+            "action": f"请提交 {safe_text(request['device'])} 的{information}。",
+            "expected_observation": "请保留设备名称、执行的命令和完整原始回显。",
+            "question": "可以提交这次运行的输出吗？",
+            "evidence": [{"source_id": location[0], "line": location[1]}]}
+    observation = _review_learning(step, learning_policy(payload), assessment, sources, seen, payload, previous_materials)
+    observation["evidence_requests"] = [request]
+    return {**model, "status": "ok", "model_status": status, "guidance_source": "experiment_evidence",
+            "investigation": observation, "evidence_tools_used": True}
+
+
 def run_investigator(payload, sources, previous=None, completion=None, *, conversation=None, previous_materials=None, goal_checks=True, lab_tools=None):
     if not payload.get("use_llm") or not configured():
         return _run_investigator(payload, sources, previous, completion, conversation=conversation, previous_materials=previous_materials, goal_checks=goal_checks)
@@ -639,7 +677,7 @@ def _run_investigator(payload, sources, previous=None, completion=None, *, conve
     except ModelError as error:
         if error.call is not None:
             metadata.append({"round": len(metadata) + 1, **error.call})
-        if error.code in {"timeout", "network_error", "provider_unavailable", "rate_limited"}:
+        if error.code in TRANSIENT_MODEL_ERRORS:
             try:
                 check_cancelled()
                 if fallback := guided_evidence_fallback("unavailable"):
@@ -697,8 +735,7 @@ def investigate(payload, previous=None, completion=None, *, conversation=None, p
     stale_blocks = previous_state.get("stale_runtime_blocks", {})
     legacy_materials = set(previous_state.get("stale_neighbor_materials", ()))
     evidence_after = previous_state.get("runtime_evidence_after", previous_state.get("neighbor_evidence_after"))
-    refresh_collected = (bool(lab_tools.bindings if lab_tools is not None else os.environ.get("LABAGENT_MCP_CONFIG"))
-                         and bool(payload.get("learning")) and payload.get("interaction", {}).get("type") == "verify")
+    refresh_collected = bool(payload.get("learning")) and payload.get("interaction", {}).get("type") == "verify"
     if mark_stale_runtime_materials(sources, previous_materials, stale_blocks, legacy_materials,
                                     refresh_collected=refresh_collected):
         evidence_after = started_at
@@ -714,6 +751,8 @@ def investigate(payload, previous=None, completion=None, *, conversation=None, p
     if model is None:
         model = run_investigator(payload, sources, previous, completion, conversation=conversation,
                                  previous_materials=previous_materials, goal_checks=goal_checks, lab_tools=lab_tools)
+        if refresh_collected and goal_checks:
+            model = _pending_capture_retest(model, payload, sources, previous, previous_materials) or model
     analysis = model.pop("investigation", {})
     comparison_reply = (valid_run_comparison and not payload.get("learning")
                         and model.get("status") not in {"ok", "cancelled"})
