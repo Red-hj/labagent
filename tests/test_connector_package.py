@@ -39,7 +39,7 @@ class ConnectorPackageTests(unittest.TestCase):
                 unpacked = Path(temp) / "unpacked"
                 with ZipFile(BytesIO(archive)) as package:
                     self.assertEqual(set(package.namelist()), {
-                        "connect.cmd", "README.txt", "labagent/__init__.py",
+                        "connect.cmd", "README.txt", "labagent/__init__.py", "labagent/connectivity.py",
                         "labagent/device_console.py", "labagent/mcp_client.py", "labagent/observation_text.py",
                         "scripts/device_mcp.py", "scripts/connect_lab.py"})
                     package.extractall(unpacked)
