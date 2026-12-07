@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 from labagent.connectivity import address_literal
 from labagent.device_console import clean_terminal_text
 from labagent.engine import diagnose, fingerprint, validate
-from labagent.experiment_goals import check_route_selection, evidence_blocks
+from labagent.experiment_goals import check_goals, check_route_selection, evidence_blocks
 from labagent.investigation import safe_text, source_bundle
 from labagent.observation_text import observation_header
 from labagent.operation_history import prompt_info
@@ -35,6 +35,7 @@ CAPTURE_FILES = {f'{router}-{kind}.txt': (router, command)
                  for router in ROUTERS for command, kind in TERMINAL_COMMANDS.items()}
 CAPTURE_FILES.update({f'{pc}-ping.txt': (pc, f'ping {target}') for pc, target in TARGETS.items()})
 RAW_FILES = tuple(CAPTURE_FILES)
+INSTRUCTIONS_NAME = '实验说明.txt'
 REPAIR_QUESTIONS = {
     'before': '请按实验要求核对故障阶段，指出是哪台设备的接口区域不符，并引用配置、邻居、路由表或 Ping 原文。',
     'fallback': '这是仅用静态路由恢复连通后的新材料。请核对双向 Ping，并分别判断 OSPF 区域、邻居和路由来源目标。',
@@ -321,6 +322,56 @@ def import_terminals(folder, phase, terminal_folder):
     return len(files)
 
 
+def lab02_upload_materials(files, captured_at, neighbors):
+    instructions = LAB02_INSTRUCTIONS + ''.join(
+        f'{router} 的 OSPF 邻居 Router ID {neighbors[router]} 应达到 Full。\n' for router in ROUTERS)
+    observed_at = capture_time(captured_at).astimezone(timezone.utc).isoformat()
+    materials = {INSTRUCTIONS_NAME: instructions}
+    for name, (device, command) in CAPTURE_FILES.items():
+        upload_name = f'{device}.cfg' if command == 'display current-configuration' else f'{Path(name).stem}.log'
+        materials[upload_name] = observation_material(device, command, files[name], observed_at=observed_at)
+    return materials
+
+
+def lab02_goal_results(materials, neighbors):
+    sources, _ = source_bundle({'configs': materials})
+    instruction = next(source for source in sources.values() if source['device'] == INSTRUCTIONS_NAME)
+
+    def goal(kind, device, target, expected, line):
+        return {'id': f'{kind}:{device}', 'title': f'{device} · {instruction["lines"][line - 1]}',
+                'kind': kind, 'device': device, 'target': target, 'expected': expected,
+                'instruction': {'source_id': instruction['source_id'], 'device': INSTRUCTIONS_NAME,
+                                'line': line, 'quote': instruction['lines'][line - 1]}}
+
+    criteria = [
+        *(goal('reachability', device, target, '', 3) for device, target in TARGETS.items()),
+        *(goal('route_protocol', router, prefix, 'OSPF', 4) for router, (_, prefix) in ROUTE_TARGETS.items()),
+        *(goal('ospf_neighbor', router, neighbors[router], 'Full', line) for line, router in enumerate(ROUTERS, 5)),
+    ]
+    # The shared verifier adds each side of the written Area 0 objective.
+    checks = check_goals(criteria, sources)['checks']
+    return {'passed': sum(check['status'] == 'passed' for check in checks), 'total': len(checks), 'checks': checks}
+
+
+def verify_lab02_goals(stages, snapshots):
+    neighbors = stages.get('after', {}).get('full_neighbor_router_ids', {})
+    if neighbors.keys() != set(ROUTERS) or stages['after']['issues']:
+        return
+    for phase, stage in stages.items():
+        if stage['issues']:
+            continue
+        materials = lab02_upload_materials(snapshots[phase], stage['captured_at'], neighbors)
+        assessment = stage['goal_assessment'] = lab02_goal_results(materials, neighbors)
+        if assessment['total'] != 8:
+            stage['issues'].append('本阶段未能逐项核对八个实验目标。')
+            continue
+        for check in assessment['checks']:
+            should_pass = (phase == 'after' or check['kind'] == 'ospf_interface_area' and check['device'] == 'R1'
+                           or phase == 'fallback' and check['kind'] == 'reachability')
+            if check['status'] != ('passed' if should_pass else 'failed'):
+                stage['issues'].append(f'{check["title"]} 的状态与本阶段预期不一致。{check["detail"]}')
+
+
 def check_capture(folder, *, snapshots=None):
     meta = read_json(folder / 'record.json')
     if not isinstance(meta, dict):
@@ -344,6 +395,8 @@ def check_capture(folder, *, snapshots=None):
         raise ValueError('fallback 阶段当前仅用于 lab_02。')
     phases = FALLBACK_STAGES if 'fallback' in stages else STAGES
     times = {}
+    stored_files = snapshots if snapshots is not None else {}
+    real_source = report['source'] in REAL_SOURCES
     for phase in phases:
         stage_meta = stages.get(phase, {})
         if not isinstance(stage_meta, dict):
@@ -373,14 +426,12 @@ def check_capture(folder, *, snapshots=None):
             template = read_json(directory / ('repaired.json' if phase == 'after' else 'input.json'))
             healthy = phase == 'after' or case_id == 'lab_01'
             ports, issues = lab02_topology_interfaces(template, files) if case_id == 'lab_02' else (None, [])
-            real_source = report['source'] in REAL_SOURCES
             report['stages'][phase] = {'captured_at': stamp.isoformat(), **check_stage(
                 template, normal_expected if healthy else fault_expected, files, healthy=healthy,
                 require_route_evidence=real_source, fallback=phase == 'fallback',
                 topology_interfaces=ports if real_source or phase == 'fallback' else None)}
             if ports is not None:
                 stage = report['stages'][phase]
-                ports, issues = lab02_topology_interfaces(template, files)
                 stage['topology_interfaces'] = ports
                 stage['issues'].extend(issues)
                 if phase != 'before' and (baseline := report['stages'].get('before')):
@@ -389,11 +440,13 @@ def check_capture(folder, *, snapshots=None):
                         old, current = baseline_ports.get(port), ports.get(port)
                         if old != current:
                             stage['issues'].append(f'{port} 与 before 阶段不一致（{old or "未识别"} → {current or "未识别"}）。')
-            if snapshots is not None:
-                snapshots[phase] = files
+            if snapshots is not None or case_id == 'lab_02' and real_source:
+                stored_files[phase] = files
     for earlier, later in zip(phases, phases[1:]):
         if times[earlier] is not None and times[later] is not None and times[earlier] >= times[later]:
             report['issues'].append(f'{later} 的采集时间必须晚于 {earlier}。')
+    if case_id == 'lab_02' and real_source:
+        verify_lab02_goals(report['stages'], stored_files)
     if not report['issues']:
         bad = any(stage['issues'] for stage in report['stages'].values())
         report['status'] = 'mismatch' if bad else 'fixture_pass' if report['source'] == 'fixture' else 'recorded_observations_match'
@@ -407,18 +460,9 @@ def export_capture(folder, output):
     if report['case_id'] != 'lab_02' or report['status'] != 'recorded_observations_match':
         raise ValueError('仅导出通过核验的 lab_02 华为设备或仿真实采。夹具与待采集目录不能导出。')
     neighbors = report['stages']['after']['full_neighbor_router_ids']
-    instructions = LAB02_INSTRUCTIONS + ''.join(
-        f'{router} 的 OSPF 邻居 Router ID {neighbors[router]} 应达到 Full。\n' for router in ROUTERS)
     # Do not place expected.json, answers, or raw originals in the website bundle.
-    phases = {}
-    for phase in report['stages']:
-        observed_at = capture_time(report['stages'][phase]['captured_at']).astimezone(timezone.utc).isoformat()
-        materials = {'实验说明.txt': instructions}
-        for name, (device, command) in CAPTURE_FILES.items():
-            upload_name = f'{device}.cfg' if command == 'display current-configuration' else f'{Path(name).stem}.log'
-            materials[upload_name] = observation_material(device, command, snapshots[phase][name],
-                                                          observed_at=observed_at)
-        phases[phase] = materials
+    phases = {phase: lab02_upload_materials(snapshots[phase], stage['captured_at'], neighbors)
+              for phase, stage in report['stages'].items()}
     if output.is_relative_to(folder):
         raise ValueError('导出目录须与原始采集目录分开。')
     output.mkdir(parents=True, exist_ok=False)
@@ -497,6 +541,8 @@ def main():
     for item in report['issues']:
         print(f'- {item}')
     for phase, stage in report['stages'].items():
+        if assessment := stage.get('goal_assessment'):
+            print(f'{phase}：{assessment["passed"]}/{assessment["total"]} 项实验目标通过')
         for item in stage['issues']:
             print(f'- {phase}：{item}')
     return {'pending': 2, 'mismatch': 1}.get(report['status'], 0)

@@ -332,6 +332,19 @@ class BEvidenceTests(unittest.TestCase):
             self.assertTrue(all(row["sent"] == row["received"] == 5 for row in fallback["pings"].values()))
             meta["source"] = "vrp_simulator"
             record.write_text(json.dumps(meta), encoding="utf-8")
+            peer = capture / "fallback/R1-ospf.txt"
+            original_peer = peer.read_text(encoding="utf-8")
+            peer.write_text("<R1>display ospf peer\nArea 0.0.0.0 interface 10.12.0.1\n"
+                            "Router ID: 2.2.2.2 Address: 10.12.0.2\nState: Unknown\n", encoding="utf-8")
+            ambiguous = check_capture(capture)
+            self.assertEqual(ambiguous["status"], "mismatch")
+            neighbor = next(check for check in ambiguous["stages"]["fallback"]["goal_assessment"]["checks"]
+                            if check["id"] == "ospf_neighbor:R1")
+            self.assertEqual(neighbor["status"], "needs_evidence")
+            with self.assertRaisesRegex(ValueError, "仅导出"):
+                export_capture(capture, output)
+            peer.write_text(original_peer, encoding="utf-8")
+
             route = capture / "fallback/R1-routes.txt"
             static_text = route.read_text(encoding="utf-8")
             route.write_text(static_text.replace(" Static ", " OSPF "), encoding="utf-8")
@@ -350,7 +363,19 @@ class BEvidenceTests(unittest.TestCase):
             self.assertIn("after 的采集时间必须晚于 fallback。", unchanged["issues"])
             stages["fallback"]["captured_at"] = stamp
             record.write_text(json.dumps(meta), encoding="utf-8")
+            report = check_capture(capture)
+            self.assertEqual(report["status"], "recorded_observations_match", report)
             export_capture(capture, output)
+            for phase, passes in (("before", 1), ("fallback", 3), ("after", 8)):
+                with self.subTest(phase=phase):
+                    goals = report["stages"][phase]["goal_assessment"]
+                    self.assertEqual((goals["passed"], goals["total"]), (passes, 8))
+                    self.assertEqual(len(goals["checks"]), 8)
+                    for check in goals["checks"]:
+                        self.assertTrue(check["evidence"])
+                        for ref in [check["instruction"], *check["evidence"]]:
+                            lines = (output / phase / ref["device"]).read_text(encoding="utf-8").splitlines()
+                            self.assertEqual(lines[ref["line"] - 1], ref["quote"])
             bundle = {p.name: p.read_text(encoding="utf-8") for p in (output / "fallback").iterdir()}
             self.assertEqual(len(bundle), 9)
             self.assertIn("采集时间：2026-12-02T02:00:00+00:00", bundle["R1-routes.log"])
