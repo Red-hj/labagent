@@ -370,6 +370,67 @@ class BEvidenceTests(unittest.TestCase):
         self.assertEqual(recovered['diagnosis_status'], 'verified_from_observations')
         self.assertNotEqual(failed['config_fingerprint'], recovered['config_fingerprint'])
 
+    def test_lab02_rejects_a_valid_repair_capture_from_a_different_topology(self):
+        base = ROOT / "runtime/tests"
+        base.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=base) as directory:
+            root = Path(directory)
+            capture = root / "capture"
+            stages = {}
+            snapshots = {}
+            for phase, hour, count, files in (
+                    ("before", 9, 1, fixture(False)[1]),
+                    ("fallback", 10, 2, static_fallback_fixture()[1]),
+                    ("after", 11, 2, fixture(True)[1])):
+                stages[phase] = {"captured_at": f"2026-12-02T{hour:02d}:00:00+08:00", "complete_route_tables": True}
+                for router in ROUTE_TARGETS:
+                    name = f"{router}-routes.txt"
+                    files[name] = f"Routing Table : Public\nDestinations : {count} Routes : {count}\n" + files[name]
+                snapshots[phase] = files
+                (capture / phase).mkdir(parents=True)
+                for name, text in files.items():
+                    (capture / phase / name).write_text(text, encoding="utf-8")
+            (capture / "record.json").write_text(json.dumps({
+                "case_id": "lab_02", "source": "vrp_simulator", "environment": "synthetic tests", "stages": stages,
+            }), encoding="utf-8")
+            good = check_capture(capture)
+            self.assertEqual(good["status"], "recorded_observations_match", good)
+            self.assertEqual(good["stages"]["before"]["topology_interfaces"]["R1 ge0/0/0"], "10.12.0.1/24")
+            self.assertEqual(good["stages"]["before"]["topology_interfaces"]["R2 ge0/0/2"], "192.168.20.1/24")
+
+            after = {name: text.replace("10.12.0.", "10.13.0.") for name, text in snapshots["after"].items()}
+            case, _ = fixture(True)
+            independent = check_stage(case, NORMAL, after, healthy=True, require_route_evidence=True)
+            self.assertEqual(independent["issues"], [])
+            for name, text in after.items():
+                (capture / "after" / name).write_text(text, encoding="utf-8")
+            mismatched = check_capture(capture)
+            self.assertEqual(mismatched["status"], "mismatch")
+            self.assertIn("R1 ge0/0/0 与 before 阶段不一致（10.12.0.1/24 → 10.13.0.1/24）。",
+                          mismatched["stages"]["after"]["issues"])
+            with self.assertRaisesRegex(ValueError, "仅导出"):
+                export_capture(capture, root / "upload")
+            self.assertFalse((root / "upload").exists())
+            for name, text in snapshots["after"].items():
+                (capture / "after" / name).write_text(text, encoding="utf-8")
+            route = capture / "after/R1-routes.txt"
+            original_route = snapshots["after"]["R1-routes.txt"]
+            for wrong_route in (original_route.replace("10.12.0.2 GE0/0/0", "10.12.0.6 GE0/0/0"),
+                                original_route.replace("10.12.0.2 GE0/0/0", "10.12.0.2 GE0/0/9")):
+                with self.subTest(route=wrong_route.splitlines()[-1]):
+                    route.write_text(wrong_route, encoding="utf-8")
+                    mismatched = check_capture(capture)
+                    self.assertEqual(mismatched["status"], "mismatch")
+                    self.assertIn("R1 的目标路由与实验互联口、对端下一跳不一致（ge0/0/0 经 10.12.0.2）。",
+                                  mismatched["stages"]["after"]["issues"])
+            route.write_text(original_route, encoding="utf-8")
+            lan = capture / "fallback/R2-config.txt"
+            lan.write_text(snapshots["fallback"]["R2-config.txt"].replace("192.168.20.1 ", "192.168.20.254 "), encoding="utf-8")
+            mismatched = check_capture(capture)
+            self.assertEqual(mismatched["status"], "mismatch")
+            self.assertIn("R2 ge0/0/2 与 before 阶段不一致（192.168.20.1/24 → 192.168.20.254/24）。",
+                          mismatched["stages"]["fallback"]["issues"])
+
     def test_static_route_cannot_substitute_for_ospf(self):
         case, files = fixture(True)
         files['R2-routes.txt'] = files['R2-routes.txt'].replace(' OSPF ', ' Static ')

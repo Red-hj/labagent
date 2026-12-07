@@ -2,6 +2,7 @@
 import argparse
 from codecs import BOM_UTF16_BE, BOM_UTF16_LE
 from datetime import datetime, timezone
+from ipaddress import IPv4Address
 import json
 from pathlib import Path
 import re
@@ -16,6 +17,7 @@ from labagent.experiment_goals import check_route_selection, evidence_blocks
 from labagent.investigation import safe_text, source_bundle
 from labagent.observation_text import observation_header
 from labagent.operation_history import prompt_info
+from labagent.parser import interface_id, parse_config
 from labagent.runtime_parser import normalize_outputs, parse_neighbors, parse_ping, parse_routes, zero_vrp_peer_lines
 from scripts.evaluate_b import assess
 
@@ -25,6 +27,7 @@ FALLBACK_STAGES = ('before', 'fallback', 'after')
 ROUTERS = ('R1', 'R2')
 TARGETS = {'PC1': '192.168.20.10', 'PC2': '192.168.10.10'}
 ROUTE_TARGETS = {'R1': (TARGETS['PC1'], '192.168.20.0/24'), 'R2': (TARGETS['PC2'], '192.168.10.0/24')}
+LAN_TARGETS = {'R1': TARGETS['PC2'], 'R2': TARGETS['PC1']}
 REAL_SOURCES = ('vrp_device', 'vrp_simulator')
 TERMINAL_COMMANDS = {'display current-configuration': 'config', 'display ospf peer': 'ospf',
                      'display ip routing-table': 'routes'}
@@ -53,7 +56,34 @@ def capture_time(value):
     return stamp if stamp.utcoffset() is not None else None
 
 
-def check_stage(template, expected, files, *, healthy, require_route_evidence=False, fallback=False):
+def lab02_transit(template):
+    link = next(link for link in template['topology']['links'] if link['id'] == 'r1-r2')
+    return {endpoint['device']: interface_id(endpoint['interface']) for endpoint in link['endpoints']}
+
+
+def lab02_topology_interfaces(template, files):
+    """Read only the inter-router and PC-facing interfaces of this experiment."""
+    ports, issues = {}, []
+    for router, transit in lab02_transit(template).items():
+        config = parse_config(router, files[f'{router}-config.txt'])
+        interface = config.interfaces.get(transit)
+        if interface is None or interface.network is None:
+            issues.append(f'{router} 缺少互联口 {transit} 的地址及掩码。')
+        else:
+            ports[f'{router} {transit}'] = f'{interface.address}/{interface.network.prefixlen}'
+        host = IPv4Address(LAN_TARGETS[router])
+        lan = [(name, port) for name, port in config.interfaces.items()
+               if name != transit and port.network is not None and host in port.network]
+        if len(lan) != 1:
+            issues.append(f'{router} 无法从配置中唯一定位通往本地 PC {host} 的接口。')
+        else:
+            name, port = lan[0]
+            ports[f'{router} {name}'] = f'{port.address}/{port.network.prefixlen}'
+    return ports, issues
+
+
+def check_stage(template, expected, files, *, healthy, require_route_evidence=False, fallback=False,
+                topology_interfaces=None):
     evidence = {}
     route_protocol = 'ospf' if healthy else 'static' if fallback else None
     ping_passes = healthy or fallback
@@ -134,6 +164,7 @@ def check_stage(template, expected, files, *, healthy, require_route_evidence=Fa
         # Use the open-diagnosis verifier for actual captures: only installed entries count,
         # and a missing route counts only if the public table is demonstrably complete.
         selected = {}
+        transit = lab02_transit(template) if topology_interfaces is not None else {}
         for router, (destination, prefix) in ROUTE_TARGETS.items():
             materials = {f'{router}-routes.log': evidence[f'{router}-routes.txt']}
             blocks = evidence_blocks(source_bundle({'configs': materials})[0])
@@ -145,6 +176,12 @@ def check_stage(template, expected, files, *, healthy, require_route_evidence=Fa
                 selected[router] = rows[0]
                 if route_protocol and any(row['network'] != prefix or row['protocol'].lower() != route_protocol for row in rows):
                     errors.append(f'{router} 的等价选路中有不符合实验要求的路由。')
+                if route_protocol and transit:
+                    peer = next(name for name in transit if name != router)
+                    peer_address = topology_interfaces.get(f'{peer} {transit[peer]}', '').split('/', 1)[0]
+                    if peer_address and any(row['next_hop'] != peer_address or interface_id(row['interface']) != transit[router]
+                                            for row in rows):
+                        errors.append(f'{router} 的目标路由与实验互联口、对端下一跳不一致（{transit[router]} 经 {peer_address}）。')
             else:
                 errors.append(f'{router} 路由表未证明当前选路，请保留命令、Public 表标记和完整计数。')
     for router, (_, prefix) in ROUTE_TARGETS.items():
@@ -335,9 +372,23 @@ def check_capture(folder, *, snapshots=None):
         if not missing and not unreadable and stamp is not None and stage_meta.get('complete_route_tables') is True:
             template = read_json(directory / ('repaired.json' if phase == 'after' else 'input.json'))
             healthy = phase == 'after' or case_id == 'lab_01'
+            ports, issues = lab02_topology_interfaces(template, files) if case_id == 'lab_02' else (None, [])
+            real_source = report['source'] in REAL_SOURCES
             report['stages'][phase] = {'captured_at': stamp.isoformat(), **check_stage(
                 template, normal_expected if healthy else fault_expected, files, healthy=healthy,
-                require_route_evidence=report['source'] in REAL_SOURCES, fallback=phase == 'fallback')}
+                require_route_evidence=real_source, fallback=phase == 'fallback',
+                topology_interfaces=ports if real_source or phase == 'fallback' else None)}
+            if ports is not None:
+                stage = report['stages'][phase]
+                ports, issues = lab02_topology_interfaces(template, files)
+                stage['topology_interfaces'] = ports
+                stage['issues'].extend(issues)
+                if phase != 'before' and (baseline := report['stages'].get('before')):
+                    baseline_ports = baseline['topology_interfaces']
+                    for port in sorted(baseline_ports.keys() | ports.keys()):
+                        old, current = baseline_ports.get(port), ports.get(port)
+                        if old != current:
+                            stage['issues'].append(f'{port} 与 before 阶段不一致（{old or "未识别"} → {current or "未识别"}）。')
             if snapshots is not None:
                 snapshots[phase] = files
     for earlier, later in zip(phases, phases[1:]):
