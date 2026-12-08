@@ -30,6 +30,8 @@ jobs:
           package-manager-cache: false
       - name: Install application dependencies
         run: python -m pip install -r requirements-agentarts.txt -r requirements-replay.txt
+      - name: Verify AgentArts SDK session and report
+        run: python -B scripts/verify_agentarts.py
       - name: Check diagnosis, accounts, sharing and backups without live model calls
         run: python -B -m unittest discover -s tests -v
       - name: Check browser scripts and interactions
@@ -49,3 +51,4 @@ jobs:
           node tests/test_devices.js
           node tests/test_execution_state.js
           node tests/test_task_control.js
+          node tests/test_classroom_ui.js

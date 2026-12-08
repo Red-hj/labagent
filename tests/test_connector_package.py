@@ -39,12 +39,12 @@ class ConnectorPackageTests(unittest.TestCase):
                 unpacked = Path(temp) / "unpacked"
                 with ZipFile(BytesIO(archive)) as package:
                     self.assertEqual(set(package.namelist()), {
-                        "connect.cmd", "README.txt", "labagent/__init__.py",
-                        "labagent/device_console.py", "labagent/mcp_client.py",
+                        "connect.cmd", "README.txt", "labagent/__init__.py", "labagent/connectivity.py",
+                        "labagent/device_console.py", "labagent/mcp_client.py", "labagent/observation_text.py",
                         "scripts/device_mcp.py", "scripts/connect_lab.py"})
                     package.extractall(unpacked)
                 setup = subprocess.run([sys.executable, "-X", "utf8", "-B", "scripts/connect_lab.py", "--setup"],
-                    input="R1\n127.0.0.1\n2000\n\n", cwd=unpacked, capture_output=True, text=True,
+                    input="R1\n127.0.0.1\n2000\n10.2.2.2\n\n", cwd=unpacked, capture_output=True, text=True,
                     encoding="utf-8", timeout=8)
                 self.assertEqual(setup.returncode, 0, setup.stderr)
                 catalog = subprocess.run([sys.executable, "-X", "utf8", "-B", "scripts/connect_lab.py", "--check"],
@@ -52,6 +52,7 @@ class ConnectorPackageTests(unittest.TestCase):
                 self.assertEqual(catalog.returncode, 0, catalog.stderr)
                 self.assertIn("lab_console_r1", catalog.stdout)
                 self.assertIn("display ip interface brief", catalog.stdout)
+                self.assertIn("ping -c 5 10.2.2.2", catalog.stdout)
                 self.assertIn("自检通过", catalog.stdout)
             finally:
                 server.shutdown()

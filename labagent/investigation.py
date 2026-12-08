@@ -26,6 +26,7 @@ from .diagnostic_planner import PLAN_TOOL, validate_plan
 from .operation_history import HISTORY_TOOL, inspect_history, model_history
 from .repair_lab import REPAIR_TOOL, compare_run, discover_runs
 from .network_map import PATH_TOOL, build_map, explain_path
+from .observation_text import observation_material
 from .learning import policy as learning_policy, STEP_TOOL, validate_step
 from .investigation_prompts import system_instructions
 from .tool_workflow import run_tool_workflow
@@ -72,6 +73,7 @@ SUBMIT_HYPOTHESES_TOOL = {"type": "function", "function": {"name": "submit_hypot
 
 
 tool_registry = ToolRegistry()
+TRANSIENT_MODEL_ERRORS = {"timeout", "network_error", "provider_unavailable", "rate_limited"}
 
 
 @tool_registry.register(GOAL_TOOL, "正在核对实验目标与协议要求")
@@ -283,7 +285,7 @@ def _submit_hypotheses(args, payload, sources, seen, *, previous_materials=None,
     repair = (checked_frr_area_repair(assessment, sources)
               if not route_table_answer and args.get("outcome", "investigating") in {"investigating", "ready_for_retest"}
               and asks_for_repair else None)
-    pending_config = (pending_ospf_loopback_evidence(sources, assessment)
+    pending_config = (pending_ospf_loopback_evidence(sources, assessment, previous_materials)
                       if not repair and not route_table_answer and asks_for_diagnosis
                       and args.get("outcome", "investigating") in {"investigating", "ready_for_retest"} else None)
     if grounded := repair or pending_config:
@@ -413,6 +415,43 @@ def _verified_learning_retest(payload, sources, previous, previous_materials, *,
             "investigation": observation, "evidence_tools_used": True, "tool_trace": [], "calls": []}
 
 
+def _pending_capture_retest(model, payload, sources, previous, previous_materials):
+    status = model["status"]
+    if status not in {"not_configured", "step_limit", "no_evidence"} and not (
+            status == "unavailable" and model.get("error_code") in TRANSIENT_MODEL_ERRORS):
+        return None
+    prior = (previous or {}).get("goal_assessment", {})
+    if not prior.get("criteria") or not any(
+            source["device"].startswith("MCP-") and source.get("stale_runtime_blocks") for source in sources.values()):
+        return None
+    seen = set()
+    assessment = assess_goals(prior, sources, seen, payload, previous_materials)
+    missing = next((check for check in assessment["checks"]
+                    if check["status"] == "needs_evidence"
+                    and check["kind"] in {"reachability", "route_protocol", "ospf_neighbor"}), None)
+    if not missing or not _same_goal_instructions(assessment, sources, previous_materials):
+        return None
+    try:
+        check_cancelled()
+    except DiagnosisCancelled as error:
+        return {**model, "status": "cancelled", "message": str(error)}
+    instruction = missing["instruction"]
+    location = instruction["source_id"], instruction["line"]
+    seen.add(location)
+    request = missing["request"]
+    information = "OSPF 邻居表" if missing["kind"] == "ospf_neighbor" else request["information"]
+    step = {"stage": "observe", "current_step": "补充本轮运行输出",
+            "explanation": "此前的实验记录已保存。本轮需要新的运行输出，才能继续核对实验目标。",
+            "action": f"请提交 {safe_text(request['device'])} 的{information}。",
+            "expected_observation": "请保留设备名称、执行的命令和完整原始回显。",
+            "question": "可以提交这次运行的输出吗？",
+            "evidence": [{"source_id": location[0], "line": location[1]}]}
+    observation = _review_learning(step, learning_policy(payload), assessment, sources, seen, payload, previous_materials)
+    observation["evidence_requests"] = [request]
+    return {**model, "status": "ok", "model_status": status, "guidance_source": "experiment_evidence",
+            "investigation": observation, "evidence_tools_used": True}
+
+
 def run_investigator(payload, sources, previous=None, completion=None, *, conversation=None, previous_materials=None, goal_checks=True, lab_tools=None):
     if not payload.get("use_llm") or not configured():
         return _run_investigator(payload, sources, previous, completion, conversation=conversation, previous_materials=previous_materials, goal_checks=goal_checks)
@@ -453,6 +492,21 @@ def _run_investigator(payload, sources, previous=None, completion=None, *, conve
                 "engine_state": {"goal_assessment": assess_goals(diagnostic_context, sources, seen, payload, previous_materials)}}
     round_limit = 6
     guided_followup = active_learning and payload.get("interaction", {}).get("type") == "ask"
+
+    def guided_evidence_fallback(model_status):
+        if not guided_followup or not goal_checks or active_learning["level"] >= 3:
+            return None
+        assessment = assess_goals(diagnostic_context, sources, seen, payload, previous_materials)
+        if assessment.get("review_required"):
+            return None
+        guidance = ospf_loopback_followup(sources, assessment, previous_materials)
+        if not guidance:
+            return None
+        seen.update((ref["source_id"], ref["line"]) for ref in guidance["evidence"])
+        result = _review_learning(guidance, active_learning, assessment, sources, seen, payload, previous_materials)
+        return {"status": "ok", "model_status": model_status, "guidance_source": "experiment_evidence",
+                "investigation": result, **info()}
+
     submission_only = False
     calls, outcome, pending_learning, pending_item = [], None, None, None
     approved_tools = {tool["function"]["name"] for tool in available_tools}
@@ -526,28 +580,26 @@ def _run_investigator(payload, sources, previous=None, completion=None, *, conve
                     observation = {"status": "awaiting_learning_review"}
                     terminal = True
                 elif connected and name in connected.bindings:
-                    if len(payload["configs"]) >= 20:
-                        raise ValueError("当前材料已满20份，请先精简材料")
                     observed = connected.execute(name, args)
-                    source_id = "mcp:" + str(len([key for key in sources if key.startswith("mcp:")]) + 1)
-                    slug = re.sub(r"[^\w-]+", "_", observed["command"])[:35]
-                    material = ("MCP-" + observed["device"] + "-" + name + "-" + slug + ".log")[:120]
+                    material, text, observed_at = observation_material(name, observed)
+                    if material not in payload["configs"] and len(payload["configs"]) >= 20:
+                        raise ValueError("当前材料已满20份，请先精简材料")
                     existing = next((key for key, value in sources.items() if value["device"] == material), None)
                     if existing:
                         source_id = existing
+                        # Keep existing citation IDs and put the new capture after carried outputs.
+                        sources.pop(source_id)
                         seen.difference_update({ref for ref in seen if ref[0] == source_id})
-                    text = safe_text(observed["text"])
+                    else:
+                        source_id = "mcp:" + str(sum(key.startswith("mcp:") for key in sources) + 1)
                     lines = text.splitlines()
                     sources[source_id] = {"source_id": source_id, "device": material, "kind": "command_output",
                         "command": observed["command"], "text": text, "lines": lines, "collected": True}
-                    payload["configs"][material] = "设备：" + observed["device"] + "\n命令：" + observed["command"] + "\n" + text
-                    # Citation lines must match the stored material exactly.
-                    sources[source_id]["text"] = payload["configs"][material]
-                    sources[source_id]["lines"] = payload["configs"][material].splitlines()
-                    seen.update((source_id, line) for line in range(1, len(sources[source_id]["lines"]) + 1))
+                    payload["configs"][material] = text
+                    seen.update((source_id, line) for line in range(1, len(lines) + 1))
                     observation = {"source_id": source_id, "device": observed["device"], "material": material,
-                        "command": observed["command"], "lines": [{"line": i, "text": row} for i, row in enumerate(sources[source_id]["lines"], 1)],
-                        "source": "mcp_device_observation", "observed_at": datetime.now(timezone.utc).isoformat()}
+                        "command": observed["command"], "lines": [{"line": i, "text": row} for i, row in enumerate(lines, 1)],
+                        "source": "mcp_device_observation", "observed_at": observed_at}
                 else:
                     observation, terminal = execute_tool(name, args, payload, sources, seen, previous_materials=previous_materials, checked_pings=latest_pings,
                                                          required_targets=(previous or {}).get("verification_targets"), diagnostic_context=diagnostic_context)
@@ -608,16 +660,9 @@ def _run_investigator(payload, sources, previous=None, completion=None, *, conve
         workflow = run_tool_workflow(select_check, execute_check, review=review_learning_step if active_learning else None,
                                      limit=round_limit)
         check_cancelled()
-        if guided_followup and goal_checks and active_learning["level"] < 3:
-            model_status = outcome["status"] if outcome else "step_limit"
-            if model_status in {"step_limit", "no_evidence"}:
-                assessment = assess_goals(diagnostic_context, sources, seen, payload, previous_materials)
-                if guidance := ospf_loopback_followup(sources, assessment):
-                    seen.update((ref["source_id"], ref["line"]) for ref in guidance["evidence"])
-                    result = _review_learning(guidance, active_learning, assessment, sources, seen,
-                                              payload, previous_materials)
-                    outcome = {"status": "ok", "model_status": model_status, "guidance_source": "experiment_evidence",
-                               "investigation": result, **info()}
+        model_status = outcome["status"] if outcome else "step_limit"
+        if model_status in {"step_limit", "no_evidence"}:
+            outcome = guided_evidence_fallback(model_status) or outcome
         if outcome is not None:
             outcome["tool_workflow"] = workflow
             if connected:
@@ -632,6 +677,16 @@ def _run_investigator(payload, sources, previous=None, completion=None, *, conve
     except ModelError as error:
         if error.call is not None:
             metadata.append({"round": len(metadata) + 1, **error.call})
+        if error.code in TRANSIENT_MODEL_ERRORS:
+            try:
+                check_cancelled()
+                if fallback := guided_evidence_fallback("unavailable"):
+                    fallback["error_code"] = error.code
+                    if connected:
+                        fallback["mcp_warnings"] = connected.warnings
+                    return fallback
+            except DiagnosisCancelled as cancelled:
+                return {"status": "cancelled", "message": str(cancelled), **info()}
         return {"status": "unavailable", **error.as_dict(), **info()}
     except Exception:
         return {"status": "unavailable", "error_code": "invalid_response", "message": "开放排查未完成，材料和已有工具记录已保留。", **info()}
@@ -680,7 +735,9 @@ def investigate(payload, previous=None, completion=None, *, conversation=None, p
     stale_blocks = previous_state.get("stale_runtime_blocks", {})
     legacy_materials = set(previous_state.get("stale_neighbor_materials", ()))
     evidence_after = previous_state.get("runtime_evidence_after", previous_state.get("neighbor_evidence_after"))
-    if mark_stale_runtime_materials(sources, previous_materials, stale_blocks, legacy_materials):
+    refresh_collected = bool(payload.get("learning")) and payload.get("interaction", {}).get("type") == "verify"
+    if mark_stale_runtime_materials(sources, previous_materials, stale_blocks, legacy_materials,
+                                    refresh_collected=refresh_collected):
         evidence_after = started_at
     mark_stale_runtime_messages(sources, conversation, evidence_after)
     comparisons = discover_runs(sources)
@@ -694,6 +751,8 @@ def investigate(payload, previous=None, completion=None, *, conversation=None, p
     if model is None:
         model = run_investigator(payload, sources, previous, completion, conversation=conversation,
                                  previous_materials=previous_materials, goal_checks=goal_checks, lab_tools=lab_tools)
+        if refresh_collected and goal_checks:
+            model = _pending_capture_retest(model, payload, sources, previous, previous_materials) or model
     analysis = model.pop("investigation", {})
     comparison_reply = (valid_run_comparison and not payload.get("learning")
                         and model.get("status") not in {"ok", "cancelled"})

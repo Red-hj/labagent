@@ -144,9 +144,9 @@ class SetupTests(unittest.TestCase):
         self.config = Path(self.temp.name) / "console.json"
 
     def configure(self, port=2000, *, second_device=False):
-        answers = ["R1", "", str(port)]
+        answers = ["R1", "", str(port), ""]
         if second_device:
-            answers += ["R2", "", str(port)]
+            answers += ["R2", "", str(port), ""]
         with patch("builtins.input", side_effect=[*answers, ""]), redirect_stdout(StringIO()):
             configure_console(self.config)
 

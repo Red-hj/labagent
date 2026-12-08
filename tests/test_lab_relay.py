@@ -15,10 +15,13 @@ from labagent.cloud_workflow import CloudWorkflow
 from labagent.lab_relay import RelayLabTools
 from labagent.material_service import MaterialService
 from labagent.mcp_client import LabMCPTools, MCPError
+from labagent.model import ModelError
 from labagent.server import create_server
 from labagent.store import Store
-from scripts.connect_lab import execute_job
+from scripts.connect_lab import execute_job, WatchCollector
+from scripts.verify_b_evidence import CAPTURE_FILES, LAB02_INSTRUCTIONS, ROUTE_TARGETS, observation_material
 import test_lab_bridge as bridge_fixture
+from test_b_evidence import fixture as vrp_fixture, static_fallback_fixture
 from test_linux_retest import INSTRUCTIONS, criteria, material_payload
 from test_mcp_learning import ENV, fixture_spec, call, step
 
@@ -164,9 +167,14 @@ class CloudRelayFlowTests(unittest.TestCase):
                 self.assertTrue(second["material_changes"]["changed"])
                 change=second["material_changes"]["items"][0]
                 self.assertEqual(change["kind"],"updated")
-                self.assertEqual(change["added"],1)
-                self.assertEqual(change["removed"],0)
-                self.assertIn("second collection marker",change["preview"][0]["text"])
+                self.assertEqual(change["added"], 2)
+                self.assertEqual(change["removed"], 1)
+                preview = [(entry["kind"], entry["text"]) for entry in change["preview"]]
+                old_capture = next(iter(result["collected_materials"].values())).splitlines()[2]
+                new_capture = next(iter(second["collected_materials"].values())).splitlines()[2]
+                self.assertNotEqual(old_capture, new_capture)
+                self.assertEqual(preview, [("removed", old_capture), ("added", new_capture),
+                                           ("added", "second collection marker")])
                 self.assertIn("second collection marker",self.material_comparison["changes"][0]["diff"])
                 self.assertEqual(second["dialogue"][-1]["material_changes"],second["material_changes"])
                 self.assertNotEqual(second["status"],"verified_from_observations",
@@ -258,13 +266,46 @@ class CloudRelayFlowTests(unittest.TestCase):
                 test.assertEqual(status, 200, data)
                 return data
 
-        for phase in expected:
+        for phase, capture in (("fault", "fault"), ("repaired", "repaired"), ("regressed", "fault")):
+            request = payload(capture, cloud.get("fault"), relay=True)
+            if phase == "regressed":
+                request["configs"] = {**requirements, **cloud["repaired"]["collected_materials"]}
+                observed_at = self.server.lab_bridge.clock()
+                with patch.object(self.server.lab_bridge, "clock", return_value=observed_at + 36), \
+                        patch("labagent.investigation.chat_completion", side_effect=ModelError("timeout")):
+                    self.assertEqual(self.server.lab_bridge.status(self.user["id"])["state"], "offline")
+                    status, offline, _ = self.request("/api/diagnose", request)
+                self.assertEqual(status, 200, offline)
+                self.assertFalse(offline["collected_materials"])
+                self.assertEqual(offline["llm"]["model_status"], "unavailable")
+                self.assertEqual(offline["investigation"]["learning"]["stage"], "observe")
+                self.assertEqual(offline["investigation"]["learning"]["current_step"], "补充本轮运行输出")
+                self.assertEqual(offline["investigation"]["pending_requests"][0]["device"], "PC1")
+                self.assertEqual(offline["status"], "needs_information")
+                self.assertTrue(all(check["status"] == "needs_evidence"
+                                    for check in offline["investigation"]["goal_assessment"]["checks"]))
+
+                def time_out_after_capture(messages, **options):
+                    if messages[-1]["role"] == "tool":
+                        raise ModelError("timeout")
+                    return complete(messages, **options)
+
+                with patch("labagent.lab_relay.build_opener") as factory, \
+                        patch("labagent.investigation.chat_completion", side_effect=time_out_after_capture):
+                    factory.return_value.open.side_effect = TimeoutError
+                    status, interrupted, _ = self.request("/api/diagnose", request)
+                self.assertEqual(status, 200, interrupted)
+                self.assertEqual(interrupted["status"], "needs_information")
+                self.assertFalse(interrupted["collected_materials"])
+                self.assertEqual(interrupted["investigation"]["learning"]["stage"], "observe")
+                captures = [tool for tool in interrupted["llm"]["tool_trace"] if tool["tool"].startswith("lab_test_")]
+                self.assertEqual([tool["status"] for tool in captures], ["rejected"] * 4)
             config = self.folder / f"{phase}-mcp.json"
-            config.write_text(json.dumps({"servers": {"test": {**spec, "args": [*spec["args"], phase]}}}), encoding="utf-8")
+            config.write_text(json.dumps({"servers": {"test": {**spec, "args": [*spec["args"], capture]}}}), encoding="utf-8")
             with LabMCPTools(config) as lab, ThreadPoolExecutor(1) as worker:
                 if phase == "fault":
                     peer = Peer(self.server.lab_bridge.claim(pair["code"], lab.tools)["token"])
-                pending = worker.submit(self.request, "/api/diagnose", payload(phase, cloud.get("fault"), relay=True))
+                pending = worker.submit(self.request, "/api/diagnose", request)
                 for device, command in commands.items():
                     job = peer.post("/api/lab/agent/poll", {"wait": 5})["job"]
                     self.assertIsNotNone(job, f"{phase}: missing observation for {device}")
@@ -305,9 +346,181 @@ class CloudRelayFlowTests(unittest.TestCase):
         session = cloud["repaired"]["session_id"]
         status, report, _ = self.request(f"/api/sessions/{session}/report")
         self.assertEqual(status, 200, report)
+        self.assertEqual(cloud["regressed"]["session_id"], session)
+        self.assertEqual(cloud["regressed"]["status"], "needs_information")
+        regressed_checks = cloud["regressed"]["investigation"]["goal_assessment"]["checks"]
+        self.assertEqual([row["status"] for row in regressed_checks], expected["fault"])
+        self.assertIn("当前结论：继续排查", report["markdown"])
+        self.assertIn("| 2 | 4/4 | 0 | 0 |", report["markdown"])
+        self.assertIn("| 3 | 0/4 | 0 | 4 |", report["markdown"])
+        self.assertIn("| 4 | 0/4 | 0 | 4 |", report["markdown"])
+        self.assertIn("| 5 | 0/4 | 2 | 2 |", report["markdown"])
         self.assertIn("实验目标逐项核对", report["markdown"])
         self.assertIn("via 10.12.0.2 dev transit proto ospf", report["markdown"])
         self.assertIn("5 packets transmitted, 5 received", report["markdown"])
+        latest_ping = regressed_checks[0]["evidence"][-1]["quote"]
+        self.assertIn(", 0 received", latest_ping)
+        self.assertIn(latest_ping, report["markdown"].split("### 第5轮", 1)[1])
+
+    def test_vrp_classroom_acceptance_matches_upload_relay_and_teacher_grading(self):
+        rubric = "实验说明.txt"
+        requirements = {rubric: LAB02_INSTRUCTIONS + "R1 的 OSPF 邻居 2.2.2.2 应达到 Full。\n"
+                        "R2 的 OSPF 邻居 1.1.1.1 应达到 Full。\n"}
+        lines = requirements[rubric].splitlines()
+        specs = (
+            ("reachability", "PC1", "192.168.20.10", "", 3), ("reachability", "PC2", "192.168.10.10", "", 3),
+            ("route_protocol", "R1", "192.168.20.0/24", "OSPF", 4), ("route_protocol", "R2", "192.168.10.0/24", "OSPF", 4),
+            ("ospf_neighbor", "R1", "2.2.2.2", "Full", 5), ("ospf_neighbor", "R2", "1.1.1.1", "Full", 6),
+            ("ospf_interface_area", "R1", "GE0/0/0", "0", 2), ("ospf_interface_area", "R2", "GE0/0/0", "0", 2),
+        )
+        goals = [{"title": f"{device} {kind} {target}", "kind": kind, "device": device, "target": target, "expected": expected}
+                 for kind, device, target, expected, _ in specs]
+        captures = [(name, device, command.replace("ping ", "ping -c 5 ", 1) if command.startswith("ping ") else command)
+                    for name, (device, command) in CAPTURE_FILES.items()]
+
+        def complete(messages, *, tools, **_options):
+            called = {message["tool_call_id"] for message in messages if message["role"] == "tool"}
+            context = json.loads(messages[1]["content"])
+            source_id = next(item["source_id"] for item in context["materials"] if item["device"] == rubric)
+            available = {tool["function"]["name"] for tool in tools}
+            if not called:
+                return call("read_source", {"source_id": source_id, "start_line": 1, "end_line": len(lines)})
+            if "capture:0" not in called and "lab_test_r1" in available:
+                selected = [call(f"lab_test_{device.lower()}", {"command": command})["tool_calls"][0]
+                            for _, device, command in captures]
+                return {"tool_calls": [{**item, "id": f"capture:{index}"} for index, item in enumerate(selected)]}
+            if "check_experiment_goals" not in called:
+                args = {"goals": [{**goal, "id": str(index), "instruction": {"source_id": source_id,
+                        "line": spec[4], "quote": lines[spec[4] - 1]}}
+                        for index, (goal, spec) in enumerate(zip(goals, specs), 1)]}
+                return call("check_experiment_goals", {} if context["saved_goals"] else args)
+            assessment = json.loads(messages[-1]["content"])
+            return call("submit_learning_step", step(stage="completed" if assessment["status"] == "passed" else "observe"))
+
+        model = patch("labagent.investigation.chat_completion", side_effect=complete)
+        model.start()
+        self.addCleanup(model.stop)
+        expected = {
+            "fault": ("failed", "failed", "failed", "failed", "failed", "failed", "passed", "failed"),
+            "static": ("passed", "passed", "failed", "failed", "failed", "failed", "passed", "failed"),
+            "fixed": ("passed",) * 8,
+        }
+        staged = {}
+        for phase in expected:
+            _, files = static_fallback_fixture() if phase == "static" else vrp_fixture(phase == "fixed")
+            count = 1 if phase == "fault" else 2
+            for router in ROUTE_TARGETS:
+                files[f"{router}-routes.txt"] = (
+                    f"Routing Tables: Public\nDestinations : {count} Routes : {count}\n" + files[f"{router}-routes.txt"])
+            staged[phase] = files
+
+        def submit(configs, previous):
+            request = {"diagnostic_mode": "open_network", "configs": configs, "use_llm": True,
+                       "question": "请按实验说明核对八项目标。", "learning": {"level": 1}, "evidence_kind": "demo"}
+            if previous:
+                request.update(session_id=previous["session_id"], interaction={"type": "verify", "message": "请复测当前证据。"})
+            return request
+
+        def verify_result(result, phase):
+            store = self.server.RequestHandlerClass.keywords["store"]
+            saved = store.history(result["session_id"])["attempts"][-1]["input"]["configs"]
+            checks = result["investigation"]["goal_assessment"]["checks"]
+            self.assertEqual(tuple(check["status"] for check in checks), expected[phase])
+            self.assertEqual(result["status"] == "verified_from_observations", phase == "fixed")
+            for check in checks:
+                self.assertTrue(check["evidence"])
+                for ref in [check["instruction"], *check["evidence"]]:
+                    self.assertEqual(saved[ref["device"]].splitlines()[ref["line"] - 1], ref["quote"])
+            return {(check["kind"], check["device"]): check["status"] for check in checks}
+
+        manual, manual_status = None, {}
+        for offset, (phase, files) in enumerate(staged.items()):
+            observed_at = f"2026-12-02T{9 + offset:02d}:00:00+00:00"
+            uploaded = {Path(name).with_suffix(".log").name: observation_material(
+                            device, command, files[name], observed_at=observed_at)
+                        for name, device, command in captures}
+            status, manual, _ = self.request("/api/diagnose", submit({**requirements, **uploaded}, manual))
+            self.assertEqual(status, 200, manual)
+            manual_status[phase] = verify_result(manual, phase)
+
+        teacher, auth = self.server.personal.authenticate({"username": "teacher", "password": "teacher-test-password"}, register=True)
+        teacher_cookie = "labagent_personal=" + auth
+        env = patch.dict(os.environ, {"LABAGENT_TEACHER_IDS": teacher["id"]})
+        env.start()
+        self.addCleanup(env.stop)
+        status, assignment, _ = self.request("/api/classroom/create", {"assignment": {
+            "title": "lab_02 教学回放", "topology": "PC1 -- R1 -- R2 -- PC2", "goals": goals}}, cookie=teacher_cookie)
+        self.assertEqual(status, 201, assignment)
+        code = assignment["code"]
+        self.assertEqual(self.request("/api/classroom/join", {"code": code})[0], 200)
+        pair = self.server.lab_bridge.create(self.user["id"], "VRP 格式测试回放")
+        spec = fixture_spec()
+        spec["tools"] = {}
+        for _, device, command in captures:
+            binding = spec["tools"].setdefault(device.lower(), {"name": "device_exec", "device": device,
+                "effect": "observe", "arguments": {"target": device}, "choices": {"command": []}})
+            binding["choices"]["command"].append(command)
+
+        relayed = None
+        for phase, files in staged.items():
+            transcripts = {}
+            for name, device, command in captures:
+                transcripts.setdefault(device, {})[command] = files[name]
+            raw = self.folder / f"{phase}-vrp.json"
+            raw.write_text(json.dumps(transcripts), encoding="utf-8")
+            config = self.folder / f"{phase}-vrp-mcp.json"
+            config.write_text(json.dumps({"servers": {"test": {**spec, "args": [*spec["args"], "transcripts", str(raw)]}}}), encoding="utf-8")
+            with LabMCPTools(config) as lab, ThreadPoolExecutor(1) as worker:
+                if phase == "fault":
+                    devices = {name: binding["device"] for name, (_, binding) in lab.bindings.items()}
+                    token = self.server.lab_bridge.claim(pair["code"], lab.tools, devices)["token"]
+
+                    def post(path, body):
+                        status, response, _ = self.request(path, body, agent=True, token=token)
+                        self.assertEqual(status, 200, response)
+                        return response
+
+                    peer = type("Peer", (), {"post": staticmethod(post)})()
+                    status, watch_state, _ = self.request("/api/classroom/watch", {"code": code, "enabled": True})
+                    self.assertEqual(status, 200, watch_state)
+                    watch = post("/api/lab/agent/poll", {"watch": None, "sampling": True})["watch"]
+                    collector = WatchCollector(lab, peer)
+                pending = worker.submit(self.request, "/api/diagnose", submit(requirements, relayed))
+                for _, device, command in captures:
+                    job = post("/api/lab/agent/poll", {"watch": watch["id"]})["job"]
+                    self.assertIsNotNone(job, f"{phase}: {device} {command}")
+                    self.assertEqual(job["tool"], f"lab_test_{device.lower()}")
+                    self.assertEqual(job["arguments"], {"command": command})
+                    self.assertTrue(execute_job(lab, peer, job))
+                status, relayed, _ = pending.result(timeout=10)
+                self.assertEqual(status, 200, relayed)
+                self.assertEqual(verify_result(relayed, phase), manual_status[phase])
+                collector.lab = lab
+                collector.next_sample = 0
+                for _ in watch["checks"]:
+                    collector.update(watch)
+            monitor = f"/api/classroom/monitor?code={code}&student={self.user['id']}"
+            status, listing, _ = self.request(monitor, cookie=teacher_cookie)
+            self.assertEqual(status, 200, listing)
+            record = listing["students"][0]
+            self.assertEqual(tuple(check["status"] for check in record["snapshot"]["checks"]), expected[phase])
+            passed = expected[phase].count("passed")
+            self.assertEqual(record["grade"]["passed"], passed)
+            self.assertEqual(record["grade"]["result"], 60 * passed / 8)
+            captured = {item["source_id"]: item for item in record["snapshot"]["captures"]}
+            for check in record["snapshot"]["checks"]:
+                self.assertTrue(check["evidence"])
+                for ref in check["evidence"]:
+                    self.assertEqual(captured[ref["source_id"]]["lines"][ref["line"] - 1], ref["quote"])
+
+        for result in (manual, relayed):
+            status, report, _ = self.request(f"/api/sessions/{result['session_id']}/report")
+            self.assertEqual(status, 200, report)
+            for row in ("| 1 | 1/8 | 7 | 0 |", "| 2 | 3/8 | 5 | 0 |", "| 3 | 8/8 | 0 | 0 |"):
+                self.assertIn(row, report["markdown"])
+            static_report = report["markdown"].split("### 第2轮", 1)[1].split("### 第3轮", 1)[0]
+            self.assertIn("Ping全部通过", static_report)
+            self.assertIn("STATIC 经", static_report)
 
     def test_other_account_and_forged_request_cannot_select_the_paired_computer(self):
         pair=self.server.lab_bridge.create(self.user["id"],"电脑")

@@ -7,8 +7,10 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = (
     "connect.cmd",
     "labagent/__init__.py",
+    "labagent/connectivity.py",
     "labagent/device_console.py",
     "labagent/mcp_client.py",
+    "labagent/observation_text.py",
     "scripts/device_mcp.py",
     "scripts/connect_lab.py",
 )
