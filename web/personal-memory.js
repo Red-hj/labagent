@@ -7,7 +7,14 @@ window.LabPersonal = (() => {
   if (channel) channel.onmessage = () => location.reload();
 
   function renderAccount() {
-    $("personal-entry").textContent = user ? user.display_name + " · 记忆" : "登录 / 记忆";
+    const entry = $("personal-entry");
+    const name = user && (user.display_name || user.username);
+    entry.textContent = name ? Array.from(name)[0].toUpperCase() : "登录";
+    entry.dataset.signedIn = String(Boolean(user));
+    entry.setAttribute("aria-label", name ? name + "的账号" : "登录");
+    if (user) entry.setAttribute("aria-controls", "account-menu");
+    else entry.removeAttribute("aria-controls");
+    if ($("account-menu-name")) $("account-menu-name").textContent = name || "";
     $("personal-dialog").dataset.view = user ? "memory" : "auth";
     $("personal-title").textContent = user ? "我的记忆" : registering ? "创建你的工作区" : "继续你的排查";
     $("personal-eyebrow").textContent = user ? "PERSONAL MEMORY" : registering ? "MAKE IT YOURS" : "YOUR WORKSPACE";
@@ -117,12 +124,25 @@ window.LabPersonal = (() => {
     catch (error) { $("personal-error").textContent = error.message; }
     finally { saving = false; }
   }
+  async function openAccount() {
+    $("account-menu")?.hidePopover?.();
+    $("personal-error").textContent = ""; $("personal-dialog").showModal();
+    try { await refresh(); } catch (error) { $("personal-error").textContent = error.message; }
+    if (!user && $("personal-dialog").open) $("personal-username").focus();
+  }
   function init(context) {
     c = context;
-    $("personal-entry").addEventListener("click", async () => {
-      $("personal-error").textContent = ""; $("personal-dialog").showModal();
-      try { await refresh(); } catch (error) { $("personal-error").textContent = error.message; }
-      if (!user && $("personal-dialog").open) $("personal-username").focus();
+    const menu = $("account-menu");
+    $("personal-entry").addEventListener("click", () => {
+      if (user && menu?.togglePopover) menu.togglePopover(); else void openAccount();
+    });
+    menu?.addEventListener("toggle", event => {
+      $("personal-entry").setAttribute("aria-expanded", String(event.newState === "open"));
+    });
+    $("account-preferences")?.addEventListener("click", openAccount);
+    $("sidebar-account")?.addEventListener("click", () => {
+      window.LabHistory.closeDrawer();
+      void openAccount();
     });
     $("personal-close").addEventListener("click", () => $("personal-dialog").close());
     $("personal-dialog").addEventListener("close", () => {
@@ -174,7 +194,7 @@ window.LabPersonal = (() => {
       catch (error) { $("personal-error").textContent = error.message; }
       finally { saving = false; }
     });
-    refresh().catch(() => { $("personal-entry").textContent = "个人账号 / 记忆"; });
+    refresh().catch(() => { $("personal-entry").textContent = "登录"; });
   }
   return {init, signedIn:() => Boolean(user), setResult:result => { latest = result; }};
 })();

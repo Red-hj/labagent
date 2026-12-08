@@ -5,8 +5,8 @@ window.LabHistory = (() => {
   const narrow = matchMedia("(max-width:1100px)");
   let c, rows = [], current = null, token = 0, timer, controller, snapshot = null, materialToken = 0;
   let deleteTarget = null, deleting = false;
-  let desktopHidden = false;
-  try { desktopHidden = localStorage.getItem("labagent-history-hidden") === "true"; } catch {}
+  let desktopHidden = true;
+  try { desktopHidden = localStorage.getItem("labagent-history-hidden") !== "false"; } catch {}
   const labels = {needs_information:"继续排查", verified_from_observations:"已核验", resolved_by_user_report:"已恢复", goals_pending:"目标待完成", comparison_complete:"对照完成"};
 
   function drawer(open, focus = true) {
@@ -201,7 +201,8 @@ window.LabHistory = (() => {
       if (!$("session-sidebar").classList.contains("history-open") || $("delete-session-dialog").open || $("history-material-dialog").open) return;
       if (event.key === "Escape") { event.preventDefault(); closeDrawer(); }
       if (event.key === "Tab") {
-        const focusable = [...$("session-sidebar").querySelectorAll("button:not([disabled]),input,a")].filter(node => !node.hidden);
+        const focusable = [...$("session-sidebar").querySelectorAll("button:not([disabled]),input,a,summary")]
+          .filter(node => !node.hidden && (node.getClientRects?.().length ?? true));
         if (event.shiftKey && document.activeElement === focusable[0]) { event.preventDefault(); focusable.at(-1).focus(); }
         else if (!event.shiftKey && document.activeElement === focusable.at(-1)) { event.preventDefault(); focusable[0].focus(); }
       }
@@ -211,5 +212,5 @@ window.LabHistory = (() => {
     const turn = snapshot?.dialogue?.at(-1) || {attempt: snapshot?.attempts?.length || 1};
     return showMaterials(turn, citation);
   }
-  return {init,refresh,activate,setSnapshot,renderTurns,openLatestMaterials};
+  return {init,refresh,activate,setSnapshot,renderTurns,openLatestMaterials,closeDrawer};
 })();

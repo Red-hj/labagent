@@ -54,7 +54,8 @@ function fixture(){
     element:(tag,text,cls)=>new Node(tag,text||"",cls||""),setBusy:value=>{context.busy=value;},dismissToast(){},
     message:()=>messages++,setInterval:fn=>{intervals.set(++next,fn);return next;},clearInterval:id=>intervals.delete(id),
     window:{LabConversation:conversationView,LabExecution:require("../web/execution-state.js"),LabWorkspace:{showDiagnosis(){}},LabHistory:{renderTurns(){ $("conversation").scrollTop=900;}}},
-    requestPayload:()=>({configs:{sample:"test"}}),showResult(){},diagnose:async()=>({llm:{status:"ok"}})});
+    requestPayload:()=>({configs:{sample:"test"}}),showResult(){},syncWorkspaceLayout(){},submitAnalysis:()=>submissions++,
+    diagnose:async()=>({llm:{status:"ok"}})});
   $("analyze").events.click=()=>submissions++;
   vm.runInContext(section("function receiveProgress(","async function diagnose("),context);
   vm.runInContext(section("function pendingTurn(","function renderChecks("),context);

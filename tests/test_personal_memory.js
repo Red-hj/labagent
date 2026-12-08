@@ -9,12 +9,15 @@ const script = fs.readFileSync(path.join(__dirname, "../web/personal-memory.js")
 class Node {
   constructor() { this.value=""; this.textContent=""; this.hidden=false; this.checked=false; this.children=[]; this.events={}; this.dataset={}; this.attributes={}; }
   setAttribute(name,value) { this.attributes[name]=value; }
+  removeAttribute(name) { delete this.attributes[name]; }
   addEventListener(event, fn) { this.events[event]=fn; }
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children=children; }
   focus() { this.focused=true; }
   showModal() { this.open=true; }
   close() { this.open=false; this.events.close?.(); }
+  hidePopover() { this.popoverOpen=false; }
+  togglePopover() { this.popoverOpen=!this.popoverOpen; }
 }
 const elements = new Map([...html.matchAll(/id="([^"]+)"/g)].map(match=>[match[1], new Node()]));
 const $ = id => { assert.ok(elements.has(id), "Missing page element: "+id); return elements.get(id); };
@@ -53,7 +56,7 @@ const settle=()=>new Promise(resolve=>setImmediate(resolve));
 async function fire(id,event="click") { await $(id).events[event]({preventDefault(){}}); await settle(); }
 
 async function main() {
-  await settle(); assert.equal($("personal-entry").textContent,"登录 / 记忆");
+  await settle(); assert.equal($("personal-entry").textContent,"登录");
   await fire("personal-entry"); assert.equal($("personal-dialog").open,true);
   assert.equal($("personal-title").textContent,"继续你的排查");
   assert.equal($("personal-dialog").dataset.view,"auth");
@@ -69,7 +72,11 @@ async function main() {
   assert.equal($("personal-title").textContent,"创建你的工作区");
   $("personal-username").value="alice"; $("personal-password").value="example-password"; $("personal-display").value="小黄";
   await fire("personal-auth","submit");
-  assert.equal($("personal-entry").textContent,"小黄 · 记忆");
+  assert.equal($("personal-entry").textContent,"小");
+  await fire("personal-close");
+  await fire("personal-entry"); assert.equal($("account-menu").popoverOpen,true);
+  await fire("account-preferences"); assert.equal($("account-menu").popoverOpen,false);
+  assert.equal($("personal-dialog").open,true);
   assert.equal($("personal-dialog").dataset.view,"memory");
   assert.equal($("personal-auth-note").hidden,true);
   assert.equal($("personal-data-note").hidden,false);

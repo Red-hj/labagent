@@ -111,10 +111,17 @@ async function diagnose(input) {
   return result;
 }
 function syncWorkspaceLayout() {
-  const hasOutput = materials.size || sessionId || busy || sessionProblem || !$("request-status").hidden || !$("process-section").hidden || !$("repair-section").hidden;
+  const hasOutput = sessionId || sessionProblem || !$("analysis-result").hidden || !$("request-status").hidden || !$("process-section").hidden || !$("repair-section").hidden;
   const workspace = $("diagnosis-workspace");
   workspace.classList.toggle("is-start", !hasOutput);
-  workspace.classList.toggle("has-session", Boolean(sessionId || busy || !$("analysis-result")?.hidden));
+  workspace.classList.toggle("has-session", Boolean(sessionId || (activeRequest && !$("analysis-result").hidden)));
+}
+function syncComposerSend(draft) {
+  const text = draft ?? (sessionId ? window.LabConversation.getDraft($("conversation-composer")) : $("problem").value);
+  const hasMaterials = materials.size > 0 || commandOutputs.some(Boolean);
+  $("analyze").disabled = busy || !modelReady || sessionProblem || legacySession
+    || !(text.trim() || (hasMaterials && (!sessionId || materialsPending)));
+  $("drop-zone").dataset.multiline = String(text.includes("\n"));
 }
 function syncContinuation() {
   const continuing = Boolean(sessionId) && !legacySession;
@@ -130,11 +137,12 @@ function setBusy(value) {
   busy = value || materialLoading;
   if (typeof document !== "undefined") document.body?.classList?.toggle("is-busy", busy);
   window.LabDevices?.refreshBusy();
-  for (const id of ["choose-files", "material-files", "paste-toggle", "add-pasted", "pasted-material", "problem", "new-diagnosis", "save-report", "load-demo"]) $(id).disabled = busy;
+  for (const id of ["choose-files", "material-files", "problem", "new-diagnosis", "save-report", "load-demo"]) $(id).disabled = busy;
   for (const id of ["download-workspace", "restore-workspace", "workspace-file"]) $(id).disabled = busy || workspaceTransfer;
   $("new-conversation").disabled = busy;
   window.LabConversation.configureComposer($("conversation-composer"), {
-    disabled:materialLoading || workspaceTransfer || legacySession, canSend:!busy && !legacySession,
+    embedded:true, disabled:materialLoading || workspaceTransfer || legacySession,
+    canSend:!busy && modelReady && !sessionProblem && !legacySession,
     sending:Boolean(busy && activeRequest), placeholder:busy && activeRequest ? "可以先写下一条，回复后再发送…" :
       window.LabLearning?.enabled() ? "说说你刚做了什么、看到了什么，或哪里还不懂…" : "继续追问，或粘贴新的复测输出…"
   });
@@ -149,8 +157,7 @@ function setBusy(value) {
   $("load-demo-final").disabled = busy || !demoActive || !sessionId;
   $("load-demo-final").hidden = $("demo-case").value !== "ospf_goals";
   $("load-demo-repair").textContent = $("demo-case").value === "ospf_goals" ? "② 带入静态路由复测" : "② 带入修改与复测材料";
-  $("analyze").disabled = busy || !modelReady || sessionProblem || legacySession;
-  $("analyze").replaceChildren(document.createTextNode(busy ? "正在处理…" : sessionId ? (materialsPending ? "分析新材料" : "继续排查") : "开始诊断"), element("span", "→"));
+  syncComposerSend();
   serviceStatus();
   $("analysis-result").setAttribute("aria-busy", String(busy));
   window.LabConversation.configureMaterials($("material-list"), {busy});
@@ -164,7 +171,7 @@ function materialChanged(detail) {
   message(detail || (sessionId ? "材料已更新，点击“核对新结果”继续当前排查。" : "材料已添加，可以开始诊断。"));
   if (sessionId) { materialsPending = true; $("result-state").textContent = "材料已更新 · 下方为上一次分析"; }
   syncContinuation();
-  if (sessionId) setBusy(busy);
+  syncComposerSend();
 }
 function restoreSubmittedMaterials(input) {
   materials.clear();
@@ -188,6 +195,7 @@ function commandOutputMaterials() {
 }
 function renderMaterials() {
   syncWorkspaceLayout();
+  syncComposerSend();
   const outputs = commandOutputMaterials();
   const count = materials.size + outputs.length;
   $("material-source").hidden = evidenceKind !== "demo";
@@ -354,20 +362,24 @@ async function addFiles(files) {
     }
     evidenceKind = demoActive && !measuredDemos.has($("demo-case").value) ? "demo" : "user_submitted"; renderMaterials();
     if (errors.length) { requestState("error", errors.join("；")); message("已保留成功读取的材料。" + errors.join("；"), true); }
-    else materialChanged("材料已就绪，共 " + materials.size + " 份。点击“" + (sessionId ? "核对新结果" : "开始诊断") + "”提交分析。");
+    else materialChanged("材料已就绪，共 " + materials.size + " 份。");
     await previewOperations();
   } catch (error) { message(error.message, true); }
   finally { materialLoading = false; setBusy(false); }
 }
 function requestPayload() {
-  if (!materials.size && !window.LabLearning?.enabled()) throw new Error("请先添加或粘贴需要诊断的材料。");
-  if (!materials.size && !$("problem").value.trim()) throw new Error("先说说正在做哪一步、哪里不懂，或补充实验说明。");
+  if (!sessionId && !materials.size && !commandOutputs.some(Boolean) && !$("problem").value.trim()) {
+    throw new Error("先描述实验问题，或添加实验材料。");
+  }
   const input = {diagnostic_mode:"open_network", use_llm:true, question:$("problem").value.trim() || defaultQuestion,
     configs:Object.fromEntries(materials), knowledge_scope:knowledgeScope, evidence_kind:evidenceKind,
     recordings:[...recordings.keys(), ...screenshots.keys()].filter(id => id !== "demo"),
     ...experimentInputs, ...(commandOutputs.length ? {command_outputs:commandOutputs.filter(Boolean)} : {}),
     ...(sessionId ? {session_id:sessionId} : {})};
-  return window.LabLearning?.apply(input) || input;
+  const prepared = window.LabLearning?.apply(input) || input;
+  // Question-only turns use the existing guided workflow, which can request missing evidence.
+  if (!materials.size && !prepared.learning) prepared.learning = {level:1};
+  return prepared;
 }
 
 async function previewOperations() {
@@ -589,7 +601,7 @@ function renderOperationHistory(history) {
     ask.addEventListener("click", () => {
       const text = "请分析" + focus.material + "中" + location.label + "、" + focus.device + "执行“" + focus.command + "”这一步的影响，结合后续操作和当前配置给出继续步骤。";
       if (sessionId) performInteraction("ask", text);
-      else { $("problem").value = text; $("analyze").click(); }
+    else { $("problem").value = text; syncComposerSend(); $("analyze").click(); }
     });
     container.append(jump);
     const retry = retries.get(focus.id);
@@ -698,6 +710,7 @@ function beginRequest(type, text) {
   dismissToast(); $("message").textContent = ""; $("request-status").hidden = true;
   window.LabConversation.renderProgress($("processing-events"), []); $("processing-progress").hidden = false; $("processing-progress").open = false;
   $("empty-result").hidden = true; $("analysis-result").hidden = false;
+  syncWorkspaceLayout();
   $("analysis-details").hidden = !sessionId;
   pendingTurn(text);
   clearInterval(requestTimer); requestTimer = setInterval(updatePendingTime,1000);
@@ -718,7 +731,7 @@ function finishRequest(state, text) {
     const failed = {...activeRequest};
     window.LabConversation.updatePending($("conversation"), {delivered:activeRequest.received});
     window.LabConversation.failPending($("conversation"), text,
-      () => failed.type === "analyze" ? $("analyze").click() : performInteraction(failed.type, failed.text));
+      () => failed.type === "analyze" ? submitAnalysis() : performInteraction(failed.type, failed.text));
     if (failed.type === "ask" && !window.LabConversation.getDraft($("conversation-composer")).trim()) {
       window.LabConversation.setDraft($("conversation-composer"), failed.text);
     }
@@ -1016,18 +1029,7 @@ function updateSessionOverview(result, analysis, requests) {
   bar.hidden = false;
 }
 
-function resolvePastedMaterialName(rawName, text) {
-  const trimmed = (rawName || "").trim();
-  if (trimmed) {
-    const safe = trimmed.replace(/[\\/:*?"<>|]/g, "-").slice(0, 80);
-    const finalName = /\.[a-z0-9]{1,8}$/i.test(safe) ? safe : safe + ".txt";
-    if (!materials.has(finalName)) return finalName;
-    const dot = finalName.lastIndexOf(".");
-    const base = finalName.slice(0, dot), ext = finalName.slice(dot);
-    let idx = 2;
-    while (materials.has(`${base}-${idx}${ext}`)) idx++;
-    return `${base}-${idx}${ext}`;
-  }
+function resolvePastedMaterialName(text) {
   const match = text.match(/^\s*(?:<([A-Za-z0-9_-]{1,24})>|\[([A-Za-z0-9_-]{1,24})(?:-[^\]]+)?\]|([A-Za-z0-9_-]{1,24})[>#])/m);
   const device = match && (match[1] || match[2] || match[3]);
   let candidate;
@@ -1037,14 +1039,39 @@ function resolvePastedMaterialName(rawName, text) {
   return candidate;
 }
 
-window.LabConversation.mountComposer($("conversation-composer"), text => performInteraction("ask", text));
+function submitFollowup(text) {
+  syncComposerSend(text);
+  if ($("analyze").disabled) return;
+  if (text.trim()) performInteraction("ask", text.trim());
+  else performInteraction("verify", "请对照刚补充的材料和上一轮结果，核对这一步是否通过。");
+}
+window.LabConversation.mountComposer($("conversation-composer"), submitFollowup);
+$("problem").addEventListener("input", event => syncComposerSend(event.target.value));
+$("problem").addEventListener("keydown", event => {
+  if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  if (!event.repeat) $("analyze").click();
+});
+$("conversation-composer").addEventListener("input", event => {
+  if (event.target.id === "followup-message") syncComposerSend(event.target.value);
+});
 
-$("load-demo").addEventListener("click", () => loadDemo());
-for (const button of document.querySelectorAll("[data-demo-preset]")) button.addEventListener("click", () => {
-  if (busy) return;
-  $("demo-case").value = button.dataset.demoPreset;
-  setBusy(false);
-  loadDemo();
+$("open-replay-library").addEventListener("click", () => {
+  window.LabHistory.closeDrawer();
+  $("show-current-replay").hidden = $("process-section").hidden && $("repair-section").hidden;
+  $("replay-library").showModal();
+});
+function showCurrentReplay() {
+  $("replay-library").close();
+  window.LabWorkspace.showDiagnosis();
+  $("evidence-tab").click();
+}
+$("close-replay-library").addEventListener("click", () => $("replay-library").close());
+$("show-current-replay").addEventListener("click", showCurrentReplay);
+$("load-demo").addEventListener("click", async () => {
+  await loadDemo();
+  if ($("demo-case").value === "operation_history" && !$("process-section").hidden) showCurrentReplay();
+  else if (demoActive) $("replay-library").close();
 });
 $("load-demo-repair").addEventListener("click", () => loadDemo(true));
 $("load-demo-final").addEventListener("click", () => loadDemo(true, true));
@@ -1067,20 +1094,26 @@ $("replay-video").addEventListener("error", () => {
   if ($("replay-video").getAttribute("src")) $("replay-status").textContent = "回放加载失败，点击“重新加载回放”重试。若网站访问已过期，请刷新页面重新登录。";
 });
 $("demo-case").addEventListener("change", () => setBusy(false));
-$("choose-files").addEventListener("click", () => $("material-files").click());
-$("start-connect-devices")?.addEventListener("click", () => $("devices-entry")?.click());
-$("add-followup-materials").addEventListener("click", () => { if (!busy) $("material-files").click(); });
-$("paste-followup-materials")?.addEventListener("click", () => {
-  if (busy) return;
-  $("paste-panel").hidden = false;
-  $("paste-toggle").setAttribute("aria-expanded", "true");
-  $("paste-panel").scrollIntoView({behavior:"smooth", block:"center"});
-  $("pasted-material").focus();
+$("choose-files").addEventListener("click", () => {
+  $("attachment-menu").hidePopover();
+  $("material-files").click();
 });
 $("material-files").addEventListener("change", async event => { await addFiles(event.target.files); event.target.value = ""; });
-document.addEventListener("paste", async event => {
+$("drop-zone").addEventListener("paste", async event => {
   const images = [...(event.clipboardData?.items || [])].filter(item => item.kind === "file" && item.type.startsWith("image/"));
-  if (!images.length) return;
+  if (!images.length) {
+    const text = event.clipboardData?.getData("text/plain") || "";
+    const deviceOutput = /^\s*(?:<[-\w]+>|\[[-\w]+(?:-[^\]]+)?\]|[-\w]+[>#])\s*\S/m.test(text);
+    const multilineConfig = text.includes("\n") && /^\s*(?:(?:interface|router ospf|ospf|ip route|sysname|hostname|display|undo)\s+\S|#\s*$)/mi.test(text);
+    if (!deviceOutput && !multilineConfig) return;
+    event.preventDefault();
+    if (busy) return message("当前请求结束后即可补充材料。");
+    if (materials.size >= 20 || text.length > 200000) return message("每份材料最多 200 KB，本次最多 20 份。", true);
+    materials.set(resolvePastedMaterialName(text), text);
+    evidenceKind = "user_submitted";
+    renderMaterials(); materialChanged(); previewOperations();
+    return;
+  }
   event.preventDefault();
   if (busy) return message("正在处理当前请求，完成后可继续粘贴截图。");
   const files = images.map((item, index) => {
@@ -1095,16 +1128,7 @@ $("close-screenshot").addEventListener("click", () => $("screenshot-dialog").clo
 for (const type of ["dragenter", "dragover"]) $("drop-zone").addEventListener(type, event => { event.preventDefault(); if (!busy) $("drop-zone").classList.add("dragging"); });
 $("drop-zone").addEventListener("dragleave", () => $("drop-zone").classList.remove("dragging"));
 $("drop-zone").addEventListener("drop", async event => { event.preventDefault(); $("drop-zone").classList.remove("dragging"); await addFiles(event.dataTransfer.files); });
-$("paste-toggle").addEventListener("click", () => { $("paste-panel").hidden = !$("paste-panel").hidden; $("paste-toggle").setAttribute("aria-expanded", String(!$("paste-panel").hidden)); if (!$("paste-panel").hidden) $("pasted-material").focus(); });
-$("add-pasted").addEventListener("click", () => {
-  if (busy) return;
-  const text = $("pasted-material").value;
-  if (!text.trim()) return message("请先粘贴材料内容。", true);
-  if (materials.size >= 20 || text.length > 200000) return message("请保留与本次问题相关的材料，每份200 KB以内，最多20份。", true);
-  const name = resolvePastedMaterialName($("pasted-name")?.value, text);
-  materials.set(name, text); evidenceKind = demoActive && !measuredDemos.has($("demo-case").value) ? "demo" : "user_submitted"; $("pasted-material").value = ""; if ($("pasted-name")) $("pasted-name").value = ""; $("paste-panel").hidden = true; $("paste-toggle").setAttribute("aria-expanded", "false"); renderMaterials(); materialChanged(); previewOperations();
-});
-$("analyze").addEventListener("click", async () => {
+async function submitAnalysis() {
   if (busy) return;
   let request;
   try {
@@ -1120,7 +1144,10 @@ $("analyze").addEventListener("click", async () => {
   } finally {
     if (request && activeRequest === request) { clearInterval(requestTimer); requestTimer = null; activeRequest = null; setBusy(false); }
   }
-});
+}
+$("analyze").addEventListener("click", () => sessionId
+  ? submitFollowup(window.LabConversation.getDraft($("conversation-composer")))
+  : submitAnalysis());
 for (const button of document.querySelectorAll("[data-intent]")) button.addEventListener("click", () => {
   const guided = window.LabLearning?.enabled();
   const text = {ask:"请解释当前疑点为什么会造成这个现象，用实验中的材料说明。",
@@ -1147,7 +1174,7 @@ $("new-diagnosis").addEventListener("click", () => {
   recordings.clear(); screenshots.clear(); renderRecordingChoices(); renderOperationHistory({}); renderRepairComparisons([]);
   $("demo-case").value = "network_access";
   $("demo-status").textContent = "先带入故障材料，再点击“开始诊断”。";
-  $("problem").value = ""; $("pasted-material").value = ""; if ($("pasted-name")) $("pasted-name").value = ""; $("paste-panel").hidden = true; $("paste-toggle").setAttribute("aria-expanded", "false");
+  $("problem").value = "";
   if ($("session-overview")) { $("session-overview").hidden = true; $("session-overview").replaceChildren(); }
   window.LabConversation.setDraft($("conversation-composer"), ""); window.LabConversation.clear($("conversation"));
   $("analysis-result").hidden = true; $("empty-result").hidden = false; $("save-report").hidden = true;
@@ -1155,7 +1182,7 @@ $("new-diagnosis").addEventListener("click", () => {
   $("empty-result").querySelector("p").textContent = "这里会显示问题原因、材料依据和下一步操作。";
   $("request-status").hidden = true;
   $("processing-progress").hidden = true; window.LabConversation.renderProgress($("processing-events"), []);
-  window.history.replaceState(null, "", "/"); renderMaterials(); setBusy(false); message("已开始新的诊断，请添加材料。");
+  window.history.replaceState(null, "", "/"); renderMaterials(); setBusy(false); message("");
   window.LabWorkspace.preview();
 });
 $("save-report").addEventListener("click", async () => {
@@ -1228,6 +1255,7 @@ async function start() {
         const current = $("problem").value.trim();
         if (!current && !materials.size) { message("先说说正在做什么、卡在哪里，或添加实验说明。"); $("problem").focus(); return; }
         $("problem").value = (current ? current + "\n\n" : "") + text;
+        syncComposerSend();
         $("analyze").click();
       }
     },
@@ -1244,7 +1272,6 @@ async function start() {
   const health = await connectService(); serviceState = "ready"; diagnosisBackend = health.diagnosis_backend || "local"; modelReady = health.diagnosis_configured ?? health.llm_configured; online = health.online; videoReady = health.replay_available; setBusy(false);
   if (online) {
     $("save-report").textContent = "下载实验报告";
-    document.querySelector("footer span:last-child").textContent = "测试过程保存在当前在线服务";
   }
   window.LabHistory.refresh();
   if (await window.LabWorkspace.start()) { await restoreTask(); return; }
@@ -1331,7 +1358,7 @@ window.LabWorkspace.init({api, element, message, materials, recordings, screensh
     if (room.session.revision !== room.revision) { materialsPending = true; $("result-state").textContent = "队友已补充材料 · 下方为上一次分析"; syncContinuation(); }
   },
   locate:locateCitation,
-  ask:text => { if (sessionId) performInteraction("ask", text); else { $("problem").value = text; message("已带入路径问题，点击开始诊断即可。"); } },
+  ask:text => { if (sessionId) performInteraction("ask", text); else { $("problem").value = text; syncComposerSend(); $("problem").focus(); } },
   challenge:demo => {
     if (busy || sessionId || materials.size) return message("点击“新的排查”后，可载入找错练习。", true), false;
     for (const [name,text] of Object.entries(demo.materials)) materials.set(name,text);

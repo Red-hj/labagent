@@ -231,7 +231,7 @@ async function commandOutputChecks() {
   };
   const context = vm.createContext({$, materials:new Map(), commandOutputs:[], experimentInputs:{}, screenshots:new Map(), recordings:new Map(),
     materialScope:0, sessionId:"saved-session", legacySession:false, busy:false, evidenceKind:"user_submitted", knowledgeScope:"default",
-    defaultQuestion:"default",activeRequest:{},syncWorkspaceLayout(){},renderRecordingChoices(){},previewOperations(){},materialChanged(){},
+    defaultQuestion:"default",activeRequest:{},syncWorkspaceLayout(){},syncComposerSend(){},renderRecordingChoices(){},previewOperations(){},materialChanged(){},
     message:(text,error)=>notes.push({text,error}), window:{
       LabWorkspace:{preview(){},prepareDiagnosis:async()=>{}}, LabTasks:{run:async input=>{submitted=input;return {llm:{status:"ok"}};}},
       LabConversation:{renderMaterials:(element,props)=>{rendered=props;},locateMaterial:(element,name,line,quote)=>locations.push({name,line,quote})}
@@ -292,10 +292,12 @@ function historyChecks() {
     addEventListener:(type,fn)=>events[type]=fn},matchMedia:()=>media,
     localStorage:{getItem:key=>saved.get(key),setItem:(key,value)=>saved.set(key,value)}});
   vm.runInContext(history,context); context.window.LabHistory.init({});
-  assert.equal($("session-sidebar").hidden,false);
+  assert.equal($("session-sidebar").hidden,true);
   const key=extra=>({key:"b",ctrlKey:true,preventDefault(){this.prevented=true;},...extra});
   const event=key(); events.keydown(event);
-  assert.equal(event.prevented,true); assert.equal($("session-sidebar").hidden,true);
+  assert.equal(event.prevented,true); assert.equal($("session-sidebar").hidden,false);
+  events.keydown(key());
+  assert.equal($("session-sidebar").hidden,true);
   assert.equal(surfaces.get('.app-layout').classes.has('history-collapsed'),true);
   assert.equal(saved.get('labagent-history-hidden'),'true');
   events.keydown(key({shiftKey:true})); assert.equal($("session-sidebar").hidden,true);
