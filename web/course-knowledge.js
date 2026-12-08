@@ -109,13 +109,13 @@ window.LabKnowledge = (() => {
   function close() { if (importing) return; ++request; ++sourceRequest; loading = false; $("course-knowledge-dialog").close(); sync(); }
   function init(context) {
     c = context; sync();
-    $("open-knowledge").addEventListener("click",open);
-    $("open-course-import").addEventListener("click",async () => {
-      await open();
-      if (!isOpen()) return;
-      $("course-import-section").open = true;
-      $("course-file").focus();
-      $("course-import-section").scrollIntoView({block:"start"});
+    $("open-knowledge").addEventListener("click", () => {
+      $("attachment-menu")?.hidePopover?.();
+      void open();
+    });
+    $("sidebar-knowledge")?.addEventListener("click", () => {
+      window.LabHistory.closeDrawer();
+      void open();
     });
     $("close-knowledge").addEventListener("click",close);
     $("course-knowledge-dialog").addEventListener("cancel", event => { if (importing) event.preventDefault(); else { ++request; ++sourceRequest; loading = false; sync(); } });

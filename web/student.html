@@ -4,38 +4,44 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>LabAgent · 实验诊断</title><link rel="stylesheet" href="/student.css"><link rel="stylesheet" href="/network-room.css"><link rel="stylesheet" href="/session-history.css"><link rel="stylesheet" href="/course-knowledge.css"><link rel="stylesheet" href="/personal-memory.css"><link rel="stylesheet" href="/devices.css">
 </head>
-<body>
-  <div id="ambient-network" class="is-active" aria-hidden="true"><canvas class="ambient-grid-canvas"></canvas></div>
+<body class="history-collapsed">
   <header>
     <div class="header-left">
       <button id="toggle-session-history" class="history-toggle" type="button" aria-label="隐藏历史对话" title="显示/隐藏侧边栏（Ctrl+B）" aria-keyshortcuts="Control+B Meta+B" aria-controls="session-sidebar" aria-expanded="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
-      <a class="brand" href="/"><span class="logo">L<span class="logo-dot"></span></span><span>LabAgent<small>实验诊断</small></span></a>
+      <a class="brand" href="/">LabAgent</a>
     </div>
     <nav class="workspace-nav" aria-label="实验功能">
-      <button data-workspace="diagnosis" aria-current="page"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M9 9v11"/></svg></span>排障</button>
-      <button data-workspace="map"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="9" y="3" width="6" height="5" rx="1.5"/><rect x="2" y="16" width="6" height="5" rx="1.5"/><rect x="16" y="16" width="6" height="5" rx="1.5"/><path d="M12 8v4M5 16v-4h14v4"/></svg></span>拓扑地图<span id="map-count" class="nav-count" hidden></span></button>
-      <button data-workspace="team"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="9" cy="8" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3M16 5a3 3 0 0 1 0 6M18 15a5 5 0 0 1 3 5v1"/></svg></span>协作<span id="team-count" class="nav-count" hidden></span></button>
+      <button type="button" data-workspace="diagnosis" aria-current="page">排障</button>
+      <button type="button" data-workspace="map">拓扑<span id="map-count" class="nav-count" hidden></span></button>
+      <button type="button" data-workspace="team">协作<span id="team-count" class="nav-count" hidden></span></button>
     </nav>
     <div class="header-actions">
-      <a class="personal-entry classroom-entry" href="/live-lab"><span class="live-dot" aria-hidden="true"></span><span>实时实验</span></a>
-      <span id="service-status" class="service-status" role="status" title="服务连接状态">正在连接服务…</span>
-      <button id="devices-entry" class="personal-entry devices-entry" type="button" aria-controls="lab-connection" aria-expanded="false" title="通过 MCP 连接实验电脑与 eNSP / VRP 控制台"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span id="devices-entry-label">连接电脑</span></button>
-      <button id="personal-entry" class="personal-entry" type="button">登录 / 记忆</button>
-      <button id="motion-toggle" class="icon-action motion-toggle" type="button" aria-pressed="false" aria-label="开启或暂停背景动效" title="暂停背景微动效"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m8.5 7.2 4.5 2.8-4.5 2.8z"/></svg></button>
-      <button id="theme-toggle" class="icon-action theme-toggle" type="button" aria-pressed="false" aria-label="切换深色或浅色主题" title="切换深色/浅色主题"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M15.5 12.2A6.5 6.5 0 0 1 7.8 4.5a6.5 6.5 0 1 0 7.7 7.7Z"/></svg></button>
+      <span id="service-status" class="sr-only" role="status"></span>
+      <button id="theme-toggle" class="icon-action theme-toggle" type="button" aria-pressed="false" aria-label="切换深色或浅色主题" title="切换主题"><span class="theme-moon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.7 13.4A8 8 0 0 1 10.6 3.3a8.8 8.8 0 1 0 10.1 10.1Z"/></svg></span><span class="theme-sun"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19m0-14-1.4 1.4M6.4 17.6 5 19m12-7a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z"/></svg></span></button>
+      <div class="account-access">
+        <button id="personal-entry" class="personal-entry" type="button">登录</button>
+        <div id="account-menu" class="account-menu" popover>
+          <span id="account-menu-name"></span>
+          <button id="account-preferences" type="button">账号与记忆</button>
+        </div>
+      </div>
     </div>
   </header>
-  <div class="app-layout">
-  <aside id="session-sidebar" class="session-sidebar" aria-labelledby="history-heading">
+  <div class="app-layout history-collapsed">
+  <aside id="session-sidebar" class="session-sidebar" aria-labelledby="history-heading" hidden>
     <div class="sidebar-top">
-      <a class="sidebar-brand" href="/"><span class="sidebar-logo" aria-hidden="true">L</span><span>LabAgent</span></a>
+      <a class="sidebar-brand" href="/">LabAgent</a>
       <div class="sidebar-top-actions">
         <button id="refresh-session-history" class="sidebar-icon-btn" type="button" aria-label="刷新历史记录" title="刷新历史记录"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M16 10a6 6 0 1 1-1.6-4.1M16 4v3.5h-3.5"/></svg></button>
         <button id="close-session-history" class="sidebar-icon-btn" type="button" aria-label="收起历史对话" title="收起侧边栏（Ctrl+B）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
       </div>
     </div>
     <h2 id="history-heading" class="sr-only">历史对话</h2>
-    <button id="new-conversation" class="new-conversation" type="button"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>新对话</button>
+    <button id="new-conversation" class="new-conversation" type="button"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>新建排障</button>
+    <nav class="sidebar-functions" aria-label="实验工具">
+      <button id="sidebar-knowledge" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a1 1 0 0 1 1-1h5l2 2h8a1 1 0 0 1 1 1v2M3 8v11h16l3-9H6l-3 9"/></svg>资料库</button>
+      <button id="open-replay-library" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v14H4zM10 9l5 3-5 3z"/></svg>录屏回放</button>
+    </nav>
     <label for="history-search" class="sr-only">搜索历史对话</label>
     <input id="history-search" type="search" placeholder="搜索历史…" maxlength="200" autocomplete="off">
     <div class="sidebar-scroll">
@@ -44,6 +50,13 @@
       <nav id="session-list" class="session-list" aria-label="历史排查会话"></nav>
       <button id="more-session-history" class="text-button" type="button" hidden>加载更早的对话</button>
     </div>
+    <details class="sidebar-settings">
+      <summary><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19m0-14-1.4 1.4M6.4 17.6 5 19"/></svg>设置</summary>
+      <button id="sidebar-account" class="sidebar-setting-link" type="button">账号与记忆</button>
+      <a class="sidebar-setting-link" href="/live-lab">实时实验</a>
+      <details id="workspace-backup" class="workspace-backup"><summary>团队维护：工作区备份与恢复</summary><p class="section-note">维护备份包含全站会话、个人账号与记忆、协作任务、原图、录屏和课程资料，请仅由团队维护人员下载保管。备份不含登录令牌，恢复后须重新登录；恢复须在空工作区进行。</p><label for="maintenance-password" class="section-note">维护口令（仅维护备份时填写）</label><input id="maintenance-password" type="password" autocomplete="off" placeholder="由网站维护人员设置"><div class="backup-actions"><button id="download-workspace" class="secondary-button" type="button">下载工作区备份</button><button id="restore-workspace" class="secondary-button" type="button">选择备份恢复</button><input id="workspace-file" type="file" accept=".zip,application/zip" hidden></div><p id="workspace-status" class="section-note" role="status" aria-live="polite"></p><div id="restored-sessions" class="restored-sessions" hidden></div></details>
+      <p id="cloud-save-status" class="sidebar-save-status" role="status" aria-live="polite"></p>
+    </details>
   </aside>
   <button id="history-backdrop" class="history-backdrop" aria-label="关闭历史对话" tabindex="-1" hidden></button>
   <main>
@@ -51,71 +64,7 @@
     <section id="collaboration" class="card collaboration" aria-label="协作排障室" hidden></section>
     <section id="network-map" class="card network-map" aria-label="会解释的网络地图" hidden></section>
     <div id="diagnosis-workspace" class="workspace is-start">
-      <div class="start-intro">
-        <h1>上传实验材料，或通过 MCP 直连设备</h1>
-        <p class="start-subtitle">支持配置、日志、截图与 eNSP/VRP 自动采集，原对话持续复测并导出报告。</p>
-      </div>
-      <section class="card input-card" aria-labelledby="input-heading">
-        <div class="card-heading"><h2 id="input-heading">实验材料</h2><button id="new-diagnosis" class="text-button">新的排查</button></div>
-        <div id="drop-zone" class="drop-zone omni-composer">
-          <div class="composer-prompt-area">
-            <label for="problem" class="problem-label">补充说明 <span class="optional">选填</span></label>
-            <textarea id="problem" rows="3" placeholder="输入问题，或拖入配置、Ctrl+V 粘贴截图…"></textarea>
-          </div>
-          <div class="composer-materials-area">
-            <p id="material-source" class="material-source" hidden>当前包含合成演示材料</p>
-            <div id="paste-panel" class="paste-panel" hidden>
-              <label for="pasted-name">材料名称 <span class="optional">选填</span></label>
-              <input id="pasted-name" type="text" maxlength="80" placeholder="如 R1-ospf.cfg，留空自动识别">
-              <label for="pasted-material">粘贴内容</label>
-              <textarea id="pasted-material" rows="4" placeholder="粘贴设备配置、命令输出或实验说明…"></textarea>
-              <button id="add-pasted" class="secondary-button" type="button">添加材料</button>
-            </div>
-            <div id="material-list" class="material-list" aria-live="polite"></div>
-            <p id="continuation-status" class="continuation-status" role="status" hidden></p>
-          </div>
-          <div class="composer-toolbar">
-            <div class="composer-tools">
-              <button id="choose-files" class="tool-chip" type="button" title="上传配置、日志、截图或录屏"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>材料</button>
-              <input id="material-files" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.txt,.cfg,.conf,.log,.md,.json,.mp4,.webm,.mov,.mkv" hidden>
-              <button id="paste-toggle" class="tool-chip" type="button" aria-expanded="false" aria-controls="paste-panel">粘贴</button>
-              <button id="open-knowledge" class="tool-chip" type="button">资料库</button>
-              <span id="material-count" class="composer-meta"></span>
-            </div>
-            <button id="analyze" class="primary-button" type="button" disabled>开始诊断 <span aria-hidden="true">→</span></button>
-          </div>
-        </div>
-        <p id="message" class="message" role="status" aria-live="polite"></p>
-        <details class="more-tools">
-          <summary>更多选项</summary>
-          <div class="more-tools-body">
-            <div class="more-tools-row">
-              <span id="knowledge-current" class="subbar-meta">当前：通用资料</span>
-              <button id="open-course-import" class="text-button" type="button">上传课程资料</button>
-            </div>
-            <details id="demo-panel" class="demo-panel"><summary>分阶段演示材料</summary><label for="demo-case">选择实验</label><select id="demo-case"><option value="network_access">DHCP网关排查</option><option value="ospf_goals">OSPF：连通性与实验目标</option><option value="operation_history">实验回放：找到未生效的命令</option><option value="repair_comparison">修复对照：实际运行两种方案</option><option value="ospf_area_measured">B 组实测：OSPF 区域错误与修复</option><option value="ospf_shutdown_measured">B 组实测：OSPF 互联接口关闭与修复</option><option value="ospf_backup_measured">B 组实测：Ping 通了，OSPF 还没好</option></select><p>带入实验说明与运行记录，按阶段分析原因、补充材料并核对实验目标。</p><span class="tag">合成演示材料 · 模型与工具实时分析</span><div class="demo-actions"><button id="load-demo" class="secondary-button" type="button">① 带入故障材料</button><button id="load-demo-repair" class="secondary-button" type="button" disabled>② 带入修改与复测材料</button><button id="load-demo-final" class="secondary-button" type="button" hidden disabled>③ 带入OSPF修复材料</button></div><p id="demo-status" class="section-note">先带入故障材料，再点击“开始诊断”。</p></details>
-            <details class="input-help"><summary>支持格式与说明</summary><p>支持 PNG、JPG、WebP 截图、配置与文本、10 分钟以内录屏。分析时会将相关材料内容发送至已配置的模型服务。记录保存在当前服务端，可下载工作区备份。</p></details>
-          </div>
-        </details>
-      </section>
-      <section class="scenario-section" aria-label="典型实验示例">
-        <div class="quick-scenarios">
-          <button type="button" class="scenario-pill" data-demo-preset="ospf_goals">OSPF 核对</button>
-          <button type="button" class="scenario-pill" data-demo-preset="network_access">DHCP 排障</button>
-          <button type="button" class="scenario-pill" data-demo-preset="operation_history">录屏回放</button>
-          <button type="button" class="scenario-pill" data-demo-preset="repair_comparison">FRR 实测</button>
-        </div>
-        <div class="mcp-showcase" aria-label="MCP 与实验电脑接入">
-          <div class="mcp-showcase-copy">
-            <h3>MCP 协议直连 · Computer Use 端侧采集</h3>
-            <p>配对本地实验电脑后，Agent 自动读取 eNSP / VRP 控制台输出，并支持持续监测与分级引导。</p>
-          </div>
-          <div class="mcp-showcase-actions">
-            <button id="start-connect-devices" type="button" class="secondary-button mcp-cta-btn">接入实验电脑</button>
-            <a class="primary-button mcp-live-btn" href="/live-lab">实时监测实验 →</a>
-          </div>
-        </div>
-      </section>
+      <div class="start-intro"><h1 lang="en">How can I help you?</h1></div>
       <section class="card result-card" aria-labelledby="result-heading">
         <div class="card-heading"><h2 id="result-heading">诊断与交流</h2><button id="save-report" class="report-button" type="button" hidden>保存实验报告</button></div>
         <div class="result-nav" role="tablist" aria-label="排查结果"><button id="diagnosis-tab" role="tab" aria-selected="true" aria-controls="diagnosis-panel">对话与诊断</button><button id="evidence-tab" role="tab" aria-selected="false" aria-controls="evidence-panel">实验记录<span id="evidence-count" class="nav-count" hidden></span></button></div>
@@ -156,7 +105,7 @@
         <div id="empty-result" class="empty-result"><span class="empty-symbol" aria-hidden="true">⌁</span><h3>准备好材料，就可以开始。</h3><p>这里会显示问题原因、材料依据和下一步操作。</p><div class="flow"><span>提供材料</span><b>→</b><span>分析问题</span><b>→</b><span>补充验证</span></div></div>
         <div id="analysis-result" hidden>
           <div id="session-overview" class="session-overview" hidden></div>
-          <section id="dialogue-section" class="dialogue-section"><div class="dialogue-heading"><h3>对话记录</h3><span id="conversation-count">保留本次排查上下文</span></div><div id="conversation" class="conversation" aria-live="polite" aria-label="完整对话记录"></div><button id="chat-new-reply" type="button" class="chat-new-reply" hidden>查看新回复 ↓</button><div id="chat-shortcuts" class="chat-shortcuts" hidden><div class="chat-shortcuts-main"><button id="add-followup-materials" type="button" class="secondary-button shortcut-upload">＋ 补充材料</button><button id="paste-followup-materials" type="button" class="secondary-button shortcut-paste">粘贴输出</button><button id="verify-latest" type="button" class="secondary-button shortcut-verify" data-intent="verify">核对新结果 →</button></div><span id="shortcut-hint">沿用当前排查</span></div><div id="conversation-composer"></div></section>
+          <section id="dialogue-section" class="dialogue-section"><div class="dialogue-heading"><h3>对话记录</h3><span id="conversation-count">保留本次排查上下文</span></div><div id="conversation" class="conversation" aria-live="polite" aria-label="完整对话记录"></div><button id="chat-new-reply" type="button" class="chat-new-reply" hidden>查看新回复 ↓</button><div id="chat-shortcuts" class="chat-shortcuts" hidden><div class="chat-shortcuts-main"><button id="verify-latest" type="button" class="secondary-button shortcut-verify" data-intent="verify">核对新结果 →</button></div><span id="shortcut-hint">沿用当前排查</span></div></section>
           <details id="analysis-details" class="analysis-details"><summary>本轮诊断详情与实验目标</summary>
           <ol id="diagnosis-progress" class="diagnosis-progress" aria-label="排查进度"><li>材料</li><li>分析</li><li>修改</li><li>复测</li></ol>
           <div class="interaction-actions"><button data-intent="ask">解释一下原因</button><button data-intent="repair">给我修改步骤</button></div>
@@ -173,9 +122,50 @@
         </div>
         </div>
       </section>
+      <section class="input-card" aria-label="输入实验问题">
+        <button id="new-diagnosis" type="button" hidden>新建排障</button>
+        <div id="drop-zone" class="omni-composer">
+          <div id="device-context" class="device-context" role="status" hidden></div>
+          <div id="material-list" class="material-list" aria-live="polite"></div>
+          <div class="composer-row">
+            <div class="composer-add">
+              <button id="add-material-menu" class="composer-icon" type="button" aria-label="添加材料" popovertarget="attachment-menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+              <div id="attachment-menu" class="attachment-menu" popover>
+                <button id="choose-files" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 21h12a1 1 0 0 0 1-1V9l-6-6H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1Zm7-18v6h6m-7 9v-6m-2 2 2-2 2 2"/></svg>上传配置、日志或截图</button>
+                <button id="open-knowledge" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a1 1 0 0 1 1-1h5l2 2h8a1 1 0 0 1 1 1v2M3 8v11h16l3-9H6l-3 9"/></svg>从资料库选择</button>
+              </div>
+              <input id="material-files" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.txt,.cfg,.conf,.log,.md,.json,.mp4,.webm,.mov,.mkv" hidden>
+            </div>
+            <div class="composer-text">
+              <label for="problem" class="sr-only">描述实验问题</label>
+              <textarea id="problem" rows="1" placeholder="描述实验问题，或直接粘贴配置与截图..."></textarea>
+              <div id="conversation-composer"></div>
+            </div>
+            <div class="composer-device">
+              <button id="devices-entry" class="devices-entry" type="button" aria-controls="lab-connection" aria-expanded="false" aria-describedby="device-tooltip">
+                <span class="device-monitor" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM8 21h8m-4-4v4"/></svg></span><span class="device-spinner" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9"/></svg></span><span class="device-pill-dot" aria-hidden="true"></span><span id="devices-entry-label">连接电脑</span>
+              </button>
+              <span id="device-tooltip" class="device-tooltip" role="tooltip">直连本地电脑，自动读取 eNSP / VRP 终端</span>
+              <section id="device-status-popover" class="device-popover" aria-labelledby="device-status-title" popover>
+                <h2 id="device-status-title">已连接的设备</h2>
+                <ul id="device-status-list"></ul>
+                <label class="device-watch"><input id="device-watch-switch" type="checkbox" role="switch" disabled>自主练习实时同步</label>
+                <p id="device-watch-status" role="status"></p>
+                <div class="device-popover-actions">
+                  <button id="open-device-checks" type="button">设备检查</button>
+                  <button id="disconnect-device-popover" type="button">断开连接</button>
+                </div>
+              </section>
+            </div>
+            <button id="analyze" class="composer-send" type="button" aria-label="发送问题" title="发送（Enter）" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
+          </div>
+        </div>
+        <p id="message" class="message" role="status" aria-live="polite"></p>
+        <p id="material-source" class="material-source" hidden>当前包含演示材料</p>
+        <p id="continuation-status" class="sr-only" role="status" hidden></p>
+        <span id="material-count" class="sr-only"></span>
+      </section>
     </div>
-    <details id="workspace-backup" class="workspace-backup"><summary>团队维护：工作区备份与恢复</summary><p class="section-note">维护备份包含全站会话、个人账号与记忆、协作任务、原图、录屏和课程资料，请仅由团队维护人员下载保管。备份不含登录令牌，恢复后须重新登录；恢复须在空工作区进行。</p><label for="maintenance-password" class="section-note">维护口令（仅维护备份时填写）</label><input id="maintenance-password" type="password" autocomplete="off" placeholder="由网站维护人员设置"><div class="backup-actions"><button id="download-workspace" class="secondary-button" type="button">下载工作区备份</button><button id="restore-workspace" class="secondary-button" type="button">选择备份恢复</button><input id="workspace-file" type="file" accept=".zip,application/zip" hidden></div><p id="workspace-status" class="section-note" role="status" aria-live="polite"></p><div id="restored-sessions" class="restored-sessions" hidden></div></details>
-    <footer><span>LabAgent / 从读懂问题开始</span><span id="cloud-save-status" role="status" aria-live="polite">正在检查保存状态…</span></footer>
   </main>
   </div>
   <dialog id="personal-dialog" class="personal-dialog" aria-labelledby="personal-title" aria-describedby="personal-subtitle" data-view="auth">
@@ -216,7 +206,7 @@
     <section id="knowledge-source" hidden><h3 id="knowledge-source-title">资料原文</h3><p id="knowledge-source-note" class="section-note"></p><pre id="knowledge-source-content"></pre></section>
     <details><summary id="knowledge-document-count">本范围的资料</summary><div id="knowledge-documents"></div></details>
     <details id="course-import-section" class="knowledge-import"><summary>导入课程资料</summary><p class="section-note">读取 UTF-8 的 .txt / .md，或粘贴正文。同一资料的新版本会单独保留，旧对话的引用保持原样。</p>
-      <label for="course-file">读取文本文件</label><input id="course-file" type="file" accept=".txt,.md,text/plain,text/markdown">
+      <p id="knowledge-current" class="section-note">当前：通用资料</p><label for="course-file">读取文本文件</label><input id="course-file" type="file" accept=".txt,.md,text/plain,text/markdown">
       <form id="course-import-form"><label for="course-title">资料标题</label><input id="course-title" required maxlength="120">
         <div class="knowledge-import-grid"><div><label for="course-import-scope">归属范围</label><input id="course-import-scope" required maxlength="64" value="my-course" placeholder="英文字母、数字或短横线"></div><div><label for="course-version">资料版本</label><input id="course-version" required maxlength="60" value="v1"></div></div>
         <label for="course-source">来源说明</label><input id="course-source" required maxlength="200" value="自行整理的课程资料">
@@ -226,13 +216,21 @@
       </form>
     </details>
   </dialog>
+  <dialog id="replay-library" class="replay-library" aria-labelledby="replay-library-title">
+    <div class="dialogue-heading"><h2 id="replay-library-title">录屏回放与示例</h2><button id="close-replay-library" type="button" class="icon-action" aria-label="关闭录屏回放"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <button id="show-current-replay" type="button" class="secondary-button" hidden>查看当前实验记录</button>
+    <details id="demo-panel" class="demo-panel" open><summary>选择示例</summary><label for="demo-case">选择实验</label><select id="demo-case"><option value="network_access">DHCP网关排查</option><option value="ospf_goals">OSPF：连通性与实验目标</option><option value="operation_history">实验回放：找到未生效的命令</option><option value="repair_comparison">修复对照：实际运行两种方案</option><option value="ospf_area_measured">B 组实测：OSPF 区域错误与修复</option><option value="ospf_shutdown_measured">B 组实测：OSPF 互联接口关闭与修复</option><option value="ospf_backup_measured">B 组实测：Ping 通了，OSPF 还没好</option></select><p>带入实验说明与运行记录，按阶段分析原因、补充材料并核对实验目标。</p><span class="tag">合成演示材料 · 模型与工具实时分析</span><div class="demo-actions"><button id="load-demo" class="secondary-button" type="button">① 带入故障材料</button><button id="load-demo-repair" class="secondary-button" type="button" disabled>② 带入修改与复测材料</button><button id="load-demo-final" class="secondary-button" type="button" hidden disabled>③ 带入OSPF修复材料</button></div><p id="demo-status" class="section-note">先带入故障材料，再点击“开始诊断”。</p></details>
+  </dialog>
   <dialog id="lab-connection" class="connection-dialog" aria-labelledby="devices-title">
-    <div class="connection-heading"><div class="connection-title"><span class="connection-title-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v12H4zM8 21h8M12 16v5"/></svg></span><div><h2 id="devices-title">实验电脑 · MCP &amp; Computer Use</h2><p class="connection-subtitle">本地 MCP 协议桥接 · Huawei VRP / eNSP 控制台自动采集 · 云端工具回传</p></div></div><div class="connection-heading-actions"><button id="devices-account" class="text-button" type="button">个人账号</button><button id="devices-close" class="connection-close" type="button" aria-label="关闭电脑连接窗口">×</button></div></div>
+    <div class="connection-heading"><div>
+      <h2 id="devices-title">连接本地实验电脑</h2>
+      <p id="devices-subtitle" class="connection-subtitle">配对后可自动读取本地 eNSP / VRP 控制台输出。</p>
+    </div><button id="devices-close" class="connection-close" type="button" aria-label="关闭电脑连接窗口"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
     <div id="lab-connection-view"></div>
   </dialog>
   <dialog id="delete-session-dialog" class="delete-session-dialog" aria-labelledby="delete-session-title" aria-describedby="delete-session-note"><h3 id="delete-session-title">删除这次对话？</h3><p id="delete-session-note"></p><p id="delete-session-error" role="alert"></p><div class="delete-session-actions"><button id="cancel-delete-session" class="secondary-button" type="button" autofocus>取消</button><button id="confirm-delete-session" class="danger-button" type="button">删除对话</button></div></dialog>
   <dialog id="history-material-dialog" class="history-material-dialog" aria-labelledby="history-material-title"><div class="dialogue-heading"><h3 id="history-material-title">本轮材料与依据</h3><button id="close-history-materials" class="secondary-button" type="button">关闭</button></div><p id="history-material-note" class="section-note"></p><div id="history-material-content"></div></dialog>
   <dialog id="screenshot-dialog" class="screenshot-dialog" aria-labelledby="screenshot-title"><div class="dialogue-heading"><h3 id="screenshot-title">截图原文</h3><button id="close-screenshot" class="secondary-button">关闭</button></div><p id="screenshot-location" class="section-note"></p><div class="screenshot-canvas"><svg id="screenshot-svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="诊断截图与引用位置"><image id="screenshot-image"></image><rect id="screenshot-highlight" hidden></rect></svg></div><a id="open-screenshot" target="_blank" rel="noopener">打开完整尺寸图片 ↗</a></dialog>
-  <div id="feedback-toast" class="feedback-toast" role="status" aria-live="polite" hidden><span id="feedback-toast-text"></span><button id="close-feedback" type="button" aria-label="关闭提示">×</button></div><script src="/ambient-network.js"></script><script src="/network-room.js"></script><script src="/react-conversation.js"></script><script src="/session-history.js"></script><script src="/course-knowledge.js"></script><script src="/personal-memory.js"></script><script src="/devices.js"></script><script src="/learning.js"></script><script src="/execution-state.js"></script><script src="/task-control.js"></script><script src="/student.js"></script>
+  <div id="feedback-toast" class="feedback-toast" role="status" aria-live="polite" hidden><span id="feedback-toast-text"></span><button id="close-feedback" type="button" aria-label="关闭提示">×</button></div><script src="/network-room.js"></script><script src="/react-conversation.js"></script><script src="/session-history.js"></script><script src="/course-knowledge.js"></script><script src="/personal-memory.js"></script><script src="/devices.js"></script><script src="/learning.js"></script><script src="/execution-state.js"></script><script src="/task-control.js"></script><script src="/student.js"></script>
 </body>
 </html>
