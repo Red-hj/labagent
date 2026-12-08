@@ -1,6 +1,17 @@
-.devices-entry { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
+.devices-entry { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .devices-entry svg { flex: none; width: 15px; height: 15px; }
+.mcp-chip {
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.04em;
+  padding: 1.5px 5.5px;
+  border-radius: 5px;
+  background: var(--badge-teal);
+  color: var(--accent-teal);
+  line-height: 1.3;
+}
 .devices-entry[data-state=online] { border-color: rgba(5, 150, 105, 0.38); color: var(--accent-emerald); background: var(--badge-emerald); }
+.devices-entry[data-state=online] .mcp-chip { background: var(--bg-surface-solid); color: var(--accent-emerald); }
 
 .connection-dialog {
   --device-accent: var(--accent-teal);
@@ -102,6 +113,58 @@
 .device-overview-copy { position: relative; z-index: 1; min-width: 0; }
 .device-overview-copy h3 { margin: 7px 0 4px; color: var(--text-primary); font-size: 20px; line-height: 1.45; font-weight: 800; overflow-wrap: anywhere; }
 .device-overview-copy p { color: var(--text-secondary); font-size: 12.5px; line-height: 1.7; }
+.device-live-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 10px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  background: var(--accent-cta);
+  color: var(--accent-cta-ink);
+  text-decoration: none;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: var(--glow-primary);
+}
+.device-live-jump:hover { filter: brightness(1.06); }
+.mcp-capability-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+.mcp-capability-strip > span {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-solid);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+.mcp-capability-strip strong {
+  font-size: 12px;
+  color: var(--text-primary);
+  font-weight: 700;
+}
+.device-tool-heading { min-width: 0; }
+.device-mcp-id {
+  display: inline-block;
+  margin-bottom: 3px;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 650;
+  background: var(--badge-teal);
+  color: var(--accent-teal);
+}
+@media(max-width:780px) { .mcp-capability-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media(max-width:480px) { .mcp-capability-strip { grid-template-columns: 1fr; } }
 .device-status-chip { display: inline-flex; align-items: center; gap: 5px; color: var(--text-muted); font-size: 11.5px; font-weight: 700; }
 .device-status-chip > span { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .device-status-chip.online { color: var(--accent-emerald); }

@@ -112,12 +112,17 @@ async function diagnose(input) {
 }
 function syncWorkspaceLayout() {
   const hasOutput = materials.size || sessionId || busy || sessionProblem || !$("request-status").hidden || !$("process-section").hidden || !$("repair-section").hidden;
-  $("diagnosis-workspace").classList.toggle("is-start", !hasOutput);
+  const workspace = $("diagnosis-workspace");
+  workspace.classList.toggle("is-start", !hasOutput);
+  workspace.classList.toggle("has-session", Boolean(sessionId || busy || !$("analysis-result")?.hidden));
 }
 function syncContinuation() {
   const continuing = Boolean(sessionId) && !legacySession;
   $("continuation-status").hidden = !continuing;
   $("chat-shortcuts").hidden = !continuing;
+  $("chat-shortcuts").dataset.state = materialsPending ? "pending" : "ready";
+  $("verify-latest")?.classList?.toggle("is-primary-stage", Boolean(materialsPending));
+  if ($("shortcut-hint")) $("shortcut-hint").textContent = materialsPending ? "新材料已加入，点击“核对新结果”继续验收" : "修改后补充输出并核对新结果";
   $("continuation-status").dataset.state = materialsPending ? "updated" : "saved";
   $("continuation-status").textContent = materialsPending ? "新材料已加入当前排查，对话仍保留。点击“核对新结果”比较修改并检查实验目标。" : "当前排查会话已保留。修改后直接补充新配置或测试输出，再点“核对新结果”。";
 }
@@ -307,7 +312,10 @@ function renderTools(result) {
   for (const tool of tools) {
     names.compare_repair_candidates = "比较实际修复结果";
     const row = element("li");
-    row.append(element("strong", names[tool.tool] || tool.tool), element("span", tool.status === "ok" ? "已完成" : "需要调整", "tag"));
+    const isMcp = String(tool.tool || "").startsWith("lab_");
+    const label = names[tool.tool] || (isMcp ? "MCP 设备采集 · " + tool.tool : tool.tool);
+    if (isMcp) row.append(element("span", "MCP", "tag"));
+    row.append(element("strong", label), element("span", tool.status === "ok" ? "已完成" : "需要调整", "tag"));
     const details = element("details"); details.append(element("summary", "查看调用参数与结果"), element("pre", JSON.stringify({parameters:tool.arguments, result:tool.result}, null, 2)));
     row.append(details); $("tool-records").append(row);
   }
@@ -926,8 +934,9 @@ function updateSessionOverview(result, analysis, requests) {
     ["verified_from_observations", "resolved_by_user_report", "comparison_complete"].includes(result.status) ? "passed" : "active";
 
   bar.replaceChildren();
+  const top = element("div", undefined, "overview-top");
   const stageChip = element("span", stageLabel, "overview-chip is-" + stageKind);
-  bar.append(stageChip);
+  top.append(stageChip);
 
   if (checks.length) {
     const goalsBtn = element("button", `实验目标 ${passedCount}/${checks.length}`, "overview-pill" + (passedCount === checks.length ? " is-passed" : ""));
@@ -936,7 +945,7 @@ function updateSessionOverview(result, analysis, requests) {
       $("analysis-details").open = true;
       $("goals-section").scrollIntoView({behavior:"smooth", block:"nearest"});
     });
-    bar.append(goalsBtn);
+    top.append(goalsBtn);
   }
 
   if (requests.length) {
@@ -946,7 +955,7 @@ function updateSessionOverview(result, analysis, requests) {
       $("analysis-details").open = true;
       $("requests-section").scrollIntoView({behavior:"smooth", block:"nearest"});
     });
-    bar.append(reqBtn);
+    top.append(reqBtn);
   }
 
   if (analysis.steps?.length) {
@@ -956,9 +965,31 @@ function updateSessionOverview(result, analysis, requests) {
       $("analysis-details").open = true;
       $("steps-section").scrollIntoView({behavior:"smooth", block:"nearest"});
     });
-    bar.append(stepBtn);
+    top.append(stepBtn);
   }
 
+  const tools = result.llm?.tool_trace || [];
+  const mcpTools = tools.filter(item => String(item.tool || "").startsWith("lab_"));
+  const hasMcpCapture = mcpTools.length > 0 || Object.keys(result.collected_materials || {}).length > 0;
+  if (tools.length || hasMcpCapture) {
+    const toolLabel = hasMcpCapture ? `MCP 实时取证 · ${tools.length} 次工具` : `Agent 工具 · ${tools.length} 次`;
+    const toolBtn = element("button", toolLabel, "overview-pill" + (hasMcpCapture ? " is-passed" : ""));
+    toolBtn.type = "button";
+    toolBtn.addEventListener("click", () => {
+      $("analysis-details").open = true;
+      $("tools-section").open = true;
+      $("tools-section").scrollIntoView({behavior:"smooth", block:"nearest"});
+    });
+    top.append(toolBtn);
+  }
+
+  const actions = element("div", undefined, "overview-actions");
+  if (sessionId) {
+    const sourceBtn = element("button", "查看原文快照", "text-button overview-source-btn");
+    sourceBtn.type = "button";
+    sourceBtn.addEventListener("click", () => window.LabHistory.openLatestMaterials?.());
+    actions.append(sourceBtn);
+  }
   const detailToggle = element("button", $("analysis-details").open ? "收起详情" : "展开目标与证据", "text-button overview-detail-toggle");
   detailToggle.type = "button";
   detailToggle.addEventListener("click", () => {
@@ -966,7 +997,22 @@ function updateSessionOverview(result, analysis, requests) {
     details.open = !details.open;
     detailToggle.textContent = details.open ? "收起详情" : "展开目标与证据";
   });
-  bar.append(detailToggle);
+  actions.append(detailToggle);
+  top.append(actions);
+  bar.append(top);
+
+  const summaryText = ok ? (analysis.summary || result.hint || "") : (result.llm?.message || "");
+  const nextStep = analysis.steps?.[0] || (requests[0] ? `补充 ${requests[0].device}：${requests[0].information}` : "");
+  if (summaryText || nextStep) {
+    const digest = element("div", undefined, "overview-digest");
+    if (summaryText) digest.append(element("p", summaryText, "overview-summary"));
+    if (nextStep && stageKind !== "passed") {
+      const nextRow = element("p", undefined, "overview-next");
+      nextRow.append(element("strong", "下一步："), document.createTextNode(nextStep));
+      digest.append(nextRow);
+    }
+    bar.append(digest);
+  }
   bar.hidden = false;
 }
 
@@ -1022,7 +1068,15 @@ $("replay-video").addEventListener("error", () => {
 });
 $("demo-case").addEventListener("change", () => setBusy(false));
 $("choose-files").addEventListener("click", () => $("material-files").click());
+$("start-connect-devices")?.addEventListener("click", () => $("devices-entry")?.click());
 $("add-followup-materials").addEventListener("click", () => { if (!busy) $("material-files").click(); });
+$("paste-followup-materials")?.addEventListener("click", () => {
+  if (busy) return;
+  $("paste-panel").hidden = false;
+  $("paste-toggle").setAttribute("aria-expanded", "true");
+  $("paste-panel").scrollIntoView({behavior:"smooth", block:"center"});
+  $("pasted-material").focus();
+});
 $("material-files").addEventListener("change", async event => { await addFiles(event.target.files); event.target.value = ""; });
 document.addEventListener("paste", async event => {
   const images = [...(event.clipboardData?.items || [])].filter(item => item.kind === "file" && item.type.startsWith("image/"));

@@ -12,9 +12,11 @@ window.LabHistory = (() => {
   function drawer(open, focus = true) {
     open = Boolean(open);
     const modal = open && narrow.matches;
+    const collapsed = !open && !narrow.matches;
     $("session-sidebar").hidden = !open;
     $("session-sidebar").classList.toggle("history-open", modal);
-    document.querySelector(".app-layout").classList.toggle("history-collapsed", !open && !narrow.matches);
+    document.querySelector(".app-layout").classList.toggle("history-collapsed", collapsed);
+    document.body?.classList?.toggle("history-collapsed", collapsed);
     $("history-backdrop").hidden = !modal;
     $("toggle-session-history").setAttribute("aria-expanded", String(open));
     $("toggle-session-history").setAttribute("aria-label", open ? "隐藏历史对话" : "显示历史对话");
@@ -205,5 +207,9 @@ window.LabHistory = (() => {
       }
     });
   }
-  return {init,refresh,activate,setSnapshot,renderTurns};
+  function openLatestMaterials(citation) {
+    const turn = snapshot?.dialogue?.at(-1) || {attempt: snapshot?.attempts?.length || 1};
+    return showMaterials(turn, citation);
+  }
+  return {init,refresh,activate,setSnapshot,renderTurns,openLatestMaterials};
 })();

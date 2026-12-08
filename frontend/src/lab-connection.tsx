@@ -18,7 +18,13 @@ function ToolForm({tool, disabled, onCollect}: {tool:LabTool; disabled:boolean; 
   const [values, setValues] = useState<Record<string,string>>(() => Object.fromEntries(
     Object.entries(tool.function.parameters.properties).map(([key, definition]) => [key, definition.enum[0]])));
   return <form className="device-tool-card" onSubmit={event => { event.preventDefault(); if (!disabled) onCollect(values, true); }}>
-    <div className="device-tool-title"><span className="device-tool-icon"><Icon name="terminal"/></span><h4>{tool.function.description}</h4></div>
+    <div className="device-tool-title">
+      <span className="device-tool-icon"><Icon name="terminal"/></span>
+      <div className="device-tool-heading">
+        <span className="device-mcp-id">MCP · {tool.function.name}</span>
+        <h4>{tool.function.description}</h4>
+      </div>
+    </div>
     <div className="device-tool-fields">
     {Object.entries(tool.function.parameters.properties).map(([key, definition]) => <label key={key}>
       {key === "command" ? "检查内容" : key === "device" ? "实验设备" : key}
@@ -90,9 +96,11 @@ export function LabConnectionView({state, controller}: {state:LabState; controll
   return <div className="device-module">
     <section className={"device-overview" + (online ? " is-connected" : "")} aria-label="电脑连接状态">
       <div className="device-overview-icon"><Icon name="monitor"/><span className="device-status-dot"/></div>
-      <div className="device-overview-copy"><div className={"device-status-chip " + (online ? "online" : waiting ? "waiting" : "")}><span/>{online ? "已连接" : waiting ? "等待连接" : offline ? "已离线" : ready ? "本机检查可用" : "尚未连接"}</div>
-        <h3>{online ? state.bridge?.name : waiting ? "输入连接码，即可继续" : offline ? "重新连接实验电脑" : "连接实验环境，接着排查。"}</h3>
-        <p>{online ? "选择一项设备检查，把新的观测带回当前排查。" : waiting ? "在实验电脑的连接程序中输入连接码，状态将自动更新。" : offline ? "重新启动本地连接程序，再生成连接码配对。" : "从真实输出出发，让诊断和下一步操作更有依据。"}</p></div>
+      <div className="device-overview-copy"><div className={"device-status-chip " + (online ? "online" : waiting ? "waiting" : "")}><span/>{online ? "MCP 通道在线 · 已连接" : waiting ? "等待端侧连接器配对" : offline ? "已离线" : ready ? "本机 MCP 检查可用" : "尚未连接实验电脑"}</div>
+        <h3>{online ? state.bridge?.name : waiting ? "输入连接码，即可继续" : offline ? "重新连接实验电脑" : "通过 MCP 连接实验电脑，自动采集真实输出"}</h3>
+        <p>{online ? "云端 Agent 可按需调用已开放的 MCP 只读工具，也可前往实时实验开启自动巡检监测。" : waiting ? "在实验电脑的连接程序中输入连接码，状态将自动更新。" : offline ? "重新启动本地连接程序，再生成连接码配对。" : "内置 Huawei VRP Telnet 控制台与标准 stdio / HTTP MCP，仅开放只读检查白名单。"}</p>
+        {online && <a className="device-live-jump" href="/live-lab">前往实时自动监测 →</a>}
+      </div>
       <div className="device-overview-art" aria-hidden="true"><Icon name="plug"/></div>
     </section>
     {!ready && <ol className="device-stepper" aria-label="接入步骤">{["准备连接程序", "输入连接码", "采集并核对"].map((label, index) => <li key={label} className={index === (waiting ? 1 : 0) ? "active" : ""}><span>{index + 1}</span>{label}</li>)}</ol>}
