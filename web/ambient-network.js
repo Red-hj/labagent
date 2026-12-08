@@ -672,7 +672,7 @@
 
   function onPointerDown(event) {
     if (paused || event.button !== 0) return;
-    const overOverlay = event.target instanceof Element && Boolean(event.target.closest("#session-sidebar, dialog[open]"));
+    const overOverlay = event.target instanceof Element && Boolean(event.target.closest("header, #session-sidebar, dialog[open]"));
     if (overOverlay) return;
     if (ripples.length >= MAX_RIPPLES) {
       ripples.shift();

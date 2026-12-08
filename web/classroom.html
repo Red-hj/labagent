@@ -1,118 +1,258 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>LabAgent · 实时实验</title>
+  <title>LabAgent · 实时实验与课堂看板</title>
   <link rel="stylesheet" href="/classroom.css">
   <script src="/classroom.js" defer></script>
 </head>
 <body>
   <header class="sitebar">
-    <a class="brand" href="/">LabAgent</a>
-    <nav aria-label="实验导航">
+    <div class="sitebar-left">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true">L</span>
+        <span class="brand-copy">LabAgent<small>实时实验与课堂</small></span>
+      </a>
+    </div>
+    <nav class="sitebar-nav" aria-label="实验导航">
       <a href="/">诊断工作台</a>
-      <a href="/live-lab">实时实验</a>
+      <a href="/live-lab" id="live-lab-link">实时实验</a>
       <a href="/teacher" id="teacher-link" hidden>教师看板</a>
     </nav>
+    <div class="sitebar-actions">
+      <span id="active-task-badge" class="task-badge" hidden></span>
+      <button id="classroom-theme-toggle" class="icon-btn" type="button" aria-pressed="false" aria-label="切换深色或浅色主题" title="切换深色/浅色主题">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M15.5 12.2A6.5 6.5 0 0 1 7.8 4.5a6.5 6.5 0 1 0 7.7 7.7Z"/></svg>
+      </button>
+    </div>
   </header>
+
   <main>
-    <p id="notice" role="status" aria-live="polite" hidden></p>
+    <p id="notice" class="notice-banner" role="status" aria-live="polite" hidden></p>
+
+    <section id="signin-callout" class="panel signin-callout" hidden>
+      <div class="signin-callout-copy">
+        <span class="eyebrow">需要账号认证</span>
+        <h2>登录后即可使用实时实验与课堂看板</h2>
+        <p>实验电脑配对、课堂任务进度与成绩记录均绑定个人账号。请先在首页右上角完成登录或注册，再返回本页继续。</p>
+      </div>
+      <a class="primary btn-link" href="/">前往首页登录账号 →</a>
+    </section>
+
     <section id="student-view" hidden>
-      <div class="page-heading">
-        <div><h1 id="lab-title">实时实验</h1><p id="lab-description"></p></div>
-        <form id="join-form" class="inline">
+      <div class="page-heading student-hero">
+        <div class="hero-copy">
+          <div class="eyebrow-row">
+            <span class="eyebrow">MCP &amp; Computer Use · 实时监测</span>
+            <span id="student-task-chip" class="code-pill">自主练习</span>
+          </div>
+          <h1 id="lab-title">实时实验</h1>
+          <p id="lab-description"></p>
+        </div>
+        <form id="join-form" class="join-card inline">
           <label class="sr-only" for="join-code">课堂任务码</label>
-          <input id="join-code" placeholder="课堂任务码" maxlength="10" required>
-          <button>加入任务</button>
+          <input id="join-code" placeholder="输入课堂任务码" maxlength="10" autocomplete="off" required>
+          <button type="submit" class="primary">加入任务</button>
         </form>
       </div>
-      <div class="toolbar">
-        <span id="connection"></span>
-        <a href="/" id="pair-link">连接实验电脑</a>
-        <button id="watch-button" type="button" disabled>开启实时监测</button>
-        <a id="practice-link" href="/live-lab" hidden>返回练习</a>
+
+      <div class="toolbar status-strip" role="region" aria-label="实验连接与监测状态">
+        <div class="status-cluster">
+          <span id="connection-dot" class="status-dot" data-state="offline" aria-hidden="true"></span>
+          <div class="status-meta">
+            <span class="status-kicker">实验电脑 MCP / Computer Use 通道</span>
+            <strong id="connection">正在检查实验电脑连接…</strong>
+            <span id="capture-time" class="meta-sub">等待设备采集</span>
+          </div>
+        </div>
+        <div class="toolbar-actions">
+          <a href="/" id="pair-link" class="secondary-btn btn-link">去首页配对 MCP 电脑 ↗</a>
+          <button id="watch-button" type="button" class="primary" disabled>开启实时监测</button>
+          <a id="practice-link" href="/live-lab" class="ghost-btn btn-link" hidden>返回自主练习</a>
+        </div>
       </div>
+
+      <div id="mcp-telemetry-bar" class="mcp-telemetry-bar" aria-label="MCP 设备采集遥测">
+        <span class="telemetry-pill is-proto">MCP · device_exec / ping</span>
+        <span id="mcp-devices-summary" class="telemetry-pill">等待读取设备控制台</span>
+        <span id="mcp-captures-summary" class="telemetry-pill">0 份实采快照</span>
+      </div>
+
       <div class="split">
-        <section class="panel">
-          <div class="section-heading"><h2>实验拓扑</h2><span id="capture-time"></span></div>
-          <div id="topology" class="topology"></div>
-          <h2>实验目标</h2>
-          <div class="progress"><progress id="progress" value="0" max="4"></progress><output id="progress-count"></output></div>
+        <section class="panel overview-panel">
+          <div class="section-heading">
+            <div>
+              <span class="eyebrow">网络状态与验收清单</span>
+              <h2>实验拓扑与目标</h2>
+            </div>
+            <output id="progress-count" class="progress-pill">0/0 已达成</output>
+          </div>
+          <div class="progress-bar-wrap">
+            <progress id="progress" value="0" max="4"></progress>
+          </div>
+          <div id="topology" class="topology" aria-label="实时设备拓扑"></div>
+          <div class="sub-heading">
+            <h3>验收目标清单</h3>
+            <span>点击待处理项可切换右侧引导</span>
+          </div>
           <ol id="goals" class="goals"></ol>
         </section>
+
         <section class="panel guidance" aria-labelledby="guidance-title">
-          <h2 id="guidance-title">当前步骤</h2>
-          <h3 id="step-title">等待设备采集</h3>
-          <p id="step-text" aria-live="polite"></p>
-          <div class="step-check" id="step-check" hidden>
-            <code id="step-command"></code>
-            <button id="run-check" type="button">读取设备</button>
+          <div class="section-heading">
+            <div>
+              <span class="eyebrow">渐进式排障引导</span>
+              <h2 id="guidance-title">下一步怎么做</h2>
+            </div>
           </div>
-          <pre id="check-output" hidden></pre>
-          <div class="levels" id="levels" hidden>
-            <button type="button" data-level="1">Lv1 方向提示</button>
-            <button type="button" data-level="2">Lv2 细化引导</button>
-            <button type="button" data-level="3">Lv3 教师授权</button>
+
+          <div class="step-card">
+            <h3 id="step-title">等待设备采集</h3>
+            <div class="levels" id="levels" role="group" aria-label="提示等级选择" hidden>
+              <button type="button" data-level="1">Lv1 方向提示</button>
+              <button type="button" data-level="2">Lv2 细化引导</button>
+              <button type="button" data-level="3">Lv3 教师授权</button>
+            </div>
+            <p id="step-text" class="step-body" aria-live="polite"></p>
+
+            <div class="step-check" id="step-check" hidden>
+              <div class="cli-box">
+                <span class="cli-badge">MCP 远程执行</span>
+                <span class="cli-prompt" aria-hidden="true">&gt;</span>
+                <code id="step-command"></code>
+              </div>
+              <button id="run-check" type="button" class="primary">通过 MCP 读取设备</button>
+            </div>
+            <pre id="check-output" class="terminal-pre" hidden></pre>
+
+            <form id="unlock-form" class="unlock-box inline" hidden>
+              <label class="sr-only" for="unlock-code">解答授权码</label>
+              <input type="password" id="unlock-code" placeholder="输入老师提供的解答授权码" autocomplete="off" required>
+              <button type="submit" class="primary">验证并查看</button>
+            </form>
           </div>
-          <form id="unlock-form" class="inline" hidden>
-            <label class="sr-only" for="unlock-code">解答授权码</label>
-            <input type="password" id="unlock-code" placeholder="解答授权码" required>
-            <button>验证并查看</button>
-          </form>
-          <h2 class="evidence-heading">设备证据</h2>
-          <div id="evidence"></div>
+
+          <div class="sub-heading evidence-heading-row">
+            <h2 class="evidence-heading">设备原始证据</h2>
+            <span>带行号与配置核对依据</span>
+          </div>
+          <div id="evidence" class="evidence-stack"></div>
         </section>
       </div>
+
       <section class="panel records">
-        <div class="section-heading"><h2>实验记录</h2><button id="student-report" type="button" disabled>下载实验报告</button></div>
-        <p id="student-grade"></p>
-        <details><summary>提交终端操作记录</summary>
+        <div class="section-heading">
+          <div>
+            <span class="eyebrow">结果与过程评价</span>
+            <h2>实验评分与操作记录</h2>
+          </div>
+          <button id="student-report" type="button" class="report-btn" disabled>下载实验报告</button>
+        </div>
+        <p id="student-grade" class="grade-banner">等待实验验收</p>
+        <details class="history-submit-box">
+          <summary>补充粘贴终端操作记录（用于过程规范度加分）</summary>
           <form id="history-form">
-            <label for="history-text">粘贴带设备提示符的操作日志</label>
-            <textarea id="history-text" required maxlength="80000" rows="5"></textarea>
-            <button>保存操作记录</button>
+            <label for="history-text">粘贴带设备提示符（如 &lt;R1&gt; 或 [R1]）的完整终端操作日志</label>
+            <textarea id="history-text" required maxlength="80000" rows="5" placeholder="例如：&#10;<R2> system-view&#10;[R2] interface GigabitEthernet0/0/0&#10;[R2-GigabitEthernet0/0/0] ospf enable 1 area 0"></textarea>
+            <button type="submit" class="primary">保存操作记录</button>
           </form>
         </details>
       </section>
     </section>
+
     <section id="teacher-view" hidden>
-      <div class="page-heading"><div><h1>教师看板</h1><p>发布实验任务，查看设备证据、提示使用和得分。</p></div></div>
-      <details class="panel" id="assignment-panel">
-        <summary>发布课堂任务</summary>
-        <form id="assignment-form">
-          <div class="fields">
-            <label>实验名称<input name="title" required maxlength="120"></label>
-            <label>拓扑连线<input name="topology" placeholder="R1 -- R2 -- R3" maxlength="600"></label>
-            <label>提示上限<select name="hint_limit"><option value="1">Lv1 方向提示</option><option value="2" selected>Lv2 细化引导</option><option value="3">Lv3 教师授权</option></select></label>
-          </div>
-          <label>实验说明<textarea name="description" maxlength="2000" rows="3"></textarea></label>
-          <div id="goal-editor"></div>
-          <div class="inline"><button id="add-goal" type="button">添加目标</button><button id="load-example" type="button">载入 OSPF 示例</button><button class="primary">发布任务</button></div>
-        </form>
-      </details>
-      <section class="panel records">
-        <div class="section-heading">
-          <h2>学生进度</h2>
-          <div class="inline">
-            <label class="sr-only" for="assignment-select">选择任务</label><select id="assignment-select"></select>
+      <div class="page-heading teacher-hero">
+        <div>
+          <span class="eyebrow">MCP 端间监测 · 课堂任务与过程评分</span>
+          <h1>教师看板</h1>
+          <p>发布实验任务后，实时汇总每位学生实验电脑的 MCP 自动巡检回显、目标达成度、提示等级与结果/过程评分。</p>
+        </div>
+      </div>
+
+      <section class="panel teacher-command-bar" aria-label="当前任务与成绩导出">
+        <div class="task-selector-group">
+          <label for="assignment-select">当前查看任务</label>
+          <div class="task-selector-row">
+            <select id="assignment-select"></select>
+            <span id="teacher-code-display" class="code-pill is-large" hidden></span>
             <button id="copy-code" type="button" disabled>复制任务码</button>
-            <button id="export-csv" type="button" disabled>导出成绩</button>
           </div>
         </div>
-        <p id="class-progress"></p>
-        <div class="table-scroll">
-          <table><thead><tr><th>学生</th><th>实验电脑</th><th>目标</th><th>卡点</th><th>提示</th><th>结果 / 过程</th><th>总分</th></tr></thead><tbody id="roster"></tbody></table>
+        <div class="teacher-actions">
+          <button id="export-csv" type="button" class="report-btn" disabled>导出成绩 CSV</button>
         </div>
       </section>
-      <section id="student-detail" class="panel records" hidden>
-        <div class="section-heading"><h2 id="detail-heading"></h2><button id="detail-report" type="button">下载实验报告</button></div>
-        <div id="detail-evidence"></div>
-        <form id="review-form">
-          <label>教师评分（留空使用自动评分）<input name="score" type="number" min="0" max="100" step="0.1"></label>
-          <label>评语<textarea name="feedback" rows="3" maxlength="2000"></textarea></label>
-          <button class="primary">保存评价</button>
+
+      <details class="panel assignment-builder" id="assignment-panel">
+        <summary>＋ 发布新的课堂实验任务</summary>
+        <form id="assignment-form">
+          <div class="fields">
+            <label>实验名称<input name="title" placeholder="例如：OSPF 邻接与路由验收" required maxlength="120"></label>
+            <label>拓扑连线<input name="topology" placeholder="R1 -- R2 -- R3" maxlength="600"></label>
+            <label>允许最高提示等级
+              <select name="hint_limit">
+                <option value="1">仅 Lv1 方向提示（严格考核）</option>
+                <option value="2" selected>允许 Lv1–Lv2 细化引导（常规实验）</option>
+                <option value="3">开放至 Lv3 授权解答（课堂练习）</option>
+              </select>
+            </label>
+          </div>
+          <label>实验要求说明<textarea name="description" maxlength="2000" rows="3" placeholder="写明需要达成的网络连通性、协议来源与配置约束…"></textarea></label>
+          <div id="goal-editor" class="goal-editor-list"></div>
+          <div class="inline builder-actions">
+            <button id="add-goal" type="button">＋ 添加验收目标</button>
+            <button id="load-example" type="button">带入 OSPF 标准示例</button>
+            <button type="submit" class="primary">立即发布任务</button>
+          </div>
         </form>
+      </details>
+
+      <section class="panel records">
+        <div class="section-heading">
+          <div>
+            <span class="eyebrow">班级实时大盘</span>
+            <h2>学生完成度与得分</h2>
+          </div>
+          <p id="class-progress" class="class-progress-summary"></p>
+        </div>
+        <div id="class-kpis" class="kpi-grid" hidden></div>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>学生（点击查看详情）</th>
+                <th>实验电脑状态</th>
+                <th>目标进度</th>
+                <th>当前卡点</th>
+                <th>最高提示</th>
+                <th>结果 / 过程</th>
+                <th>总分</th>
+              </tr>
+            </thead>
+            <tbody id="roster"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="student-detail" class="panel records detail-panel" hidden>
+        <div class="section-heading">
+          <div>
+            <span class="eyebrow">个人取证与过程评阅</span>
+            <h2 id="detail-heading"></h2>
+          </div>
+          <button id="detail-report" type="button" class="report-btn">下载学生实验报告</button>
+        </div>
+        <div class="detail-split">
+          <div id="detail-evidence" class="detail-evidence-col"></div>
+          <form id="review-form" class="review-card">
+            <h3>教师评分与评语</h3>
+            <p id="detail-score-hint" class="review-hint">留空则采用系统根据结果（60分）与过程（40分）计算的自动得分。</p>
+            <label>最终评分（0–100，留空采用自动评分）<input name="score" type="number" min="0" max="100" step="0.1" placeholder="留空使用自动分"></label>
+            <label>教师评语<textarea name="feedback" rows="4" maxlength="2000" placeholder="记录学生的排障表现、典型问题或改进建议…"></textarea></label>
+            <button type="submit" class="primary">保存评价</button>
+          </form>
+        </div>
       </section>
     </section>
   </main>

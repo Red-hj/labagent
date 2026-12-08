@@ -17,9 +17,9 @@
       <button data-workspace="team"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="9" cy="8" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3M16 5a3 3 0 0 1 0 6M18 15a5 5 0 0 1 3 5v1"/></svg></span>协作<span id="team-count" class="nav-count" hidden></span></button>
     </nav>
     <div class="header-actions">
-      <a class="personal-entry" href="/live-lab">实时实验</a>
+      <a class="personal-entry classroom-entry" href="/live-lab"><span class="live-dot" aria-hidden="true"></span><span>实时实验</span></a>
       <span id="service-status" class="service-status" role="status" title="服务连接状态">正在连接服务…</span>
-      <button id="devices-entry" class="personal-entry devices-entry" type="button" aria-controls="lab-connection" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span id="devices-entry-label">连接电脑</span></button>
+      <button id="devices-entry" class="personal-entry devices-entry" type="button" aria-controls="lab-connection" aria-expanded="false" title="通过 MCP 连接实验电脑与 eNSP / VRP 控制台"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span id="devices-entry-label">连接电脑</span></button>
       <button id="personal-entry" class="personal-entry" type="button">登录 / 记忆</button>
       <button id="motion-toggle" class="icon-action motion-toggle" type="button" aria-pressed="false" aria-label="开启或暂停背景动效" title="暂停背景微动效"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m8.5 7.2 4.5 2.8-4.5 2.8z"/></svg></button>
       <button id="theme-toggle" class="icon-action theme-toggle" type="button" aria-pressed="false" aria-label="切换深色或浅色主题" title="切换深色/浅色主题"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M15.5 12.2A6.5 6.5 0 0 1 7.8 4.5a6.5 6.5 0 1 0 7.7 7.7Z"/></svg></button>
@@ -52,7 +52,8 @@
     <section id="network-map" class="card network-map" aria-label="会解释的网络地图" hidden></section>
     <div id="diagnosis-workspace" class="workspace is-start">
       <div class="start-intro">
-        <h1>how can I help you</h1>
+        <h1>上传实验材料，或通过 MCP 直连设备</h1>
+        <p class="start-subtitle">支持配置、日志、截图与 eNSP/VRP 自动采集，原对话持续复测并导出报告。</p>
       </div>
       <section class="card input-card" aria-labelledby="input-heading">
         <div class="card-heading"><h2 id="input-heading">实验材料</h2><button id="new-diagnosis" class="text-button">新的排查</button></div>
@@ -99,14 +100,24 @@
       </section>
       <section class="scenario-section" aria-label="典型实验示例">
         <div class="quick-scenarios">
-          <button type="button" class="scenario-pill" data-demo-preset="network_access">DHCP 排障</button>
           <button type="button" class="scenario-pill" data-demo-preset="ospf_goals">OSPF 核对</button>
+          <button type="button" class="scenario-pill" data-demo-preset="network_access">DHCP 排障</button>
           <button type="button" class="scenario-pill" data-demo-preset="operation_history">录屏回放</button>
           <button type="button" class="scenario-pill" data-demo-preset="repair_comparison">FRR 实测</button>
         </div>
+        <div class="mcp-showcase" aria-label="MCP 与实验电脑接入">
+          <div class="mcp-showcase-copy">
+            <h3>MCP 协议直连 · Computer Use 端侧采集</h3>
+            <p>配对本地实验电脑后，Agent 自动读取 eNSP / VRP 控制台输出，并支持持续监测与分级引导。</p>
+          </div>
+          <div class="mcp-showcase-actions">
+            <button id="start-connect-devices" type="button" class="secondary-button mcp-cta-btn">接入实验电脑</button>
+            <a class="primary-button mcp-live-btn" href="/live-lab">实时监测实验 →</a>
+          </div>
+        </div>
       </section>
       <section class="card result-card" aria-labelledby="result-heading">
-        <div class="card-heading"><h2 id="result-heading">诊断与交流</h2><button id="save-report" class="text-button" hidden>保存实验报告</button></div>
+        <div class="card-heading"><h2 id="result-heading">诊断与交流</h2><button id="save-report" class="report-button" type="button" hidden>保存实验报告</button></div>
         <div class="result-nav" role="tablist" aria-label="排查结果"><button id="diagnosis-tab" role="tab" aria-selected="true" aria-controls="diagnosis-panel">对话与诊断</button><button id="evidence-tab" role="tab" aria-selected="false" aria-controls="evidence-panel">实验记录<span id="evidence-count" class="nav-count" hidden></span></button></div>
         <div class="task-status-bar">
           <div class="task-status-row">
@@ -145,7 +156,7 @@
         <div id="empty-result" class="empty-result"><span class="empty-symbol" aria-hidden="true">⌁</span><h3>准备好材料，就可以开始。</h3><p>这里会显示问题原因、材料依据和下一步操作。</p><div class="flow"><span>提供材料</span><b>→</b><span>分析问题</span><b>→</b><span>补充验证</span></div></div>
         <div id="analysis-result" hidden>
           <div id="session-overview" class="session-overview" hidden></div>
-          <section id="dialogue-section" class="dialogue-section"><div class="dialogue-heading"><h3>对话记录</h3><span id="conversation-count">保留本次排查上下文</span></div><div id="conversation" class="conversation" aria-live="polite" aria-label="完整对话记录"></div><button id="chat-new-reply" type="button" class="chat-new-reply" hidden>查看新回复 ↓</button><div id="chat-shortcuts" class="chat-shortcuts" hidden><button id="add-followup-materials" type="button" class="secondary-button">＋ 补充材料</button><button id="verify-latest" type="button" class="secondary-button" data-intent="verify">核对新结果</button><span>沿用当前排查</span></div><div id="conversation-composer"></div></section>
+          <section id="dialogue-section" class="dialogue-section"><div class="dialogue-heading"><h3>对话记录</h3><span id="conversation-count">保留本次排查上下文</span></div><div id="conversation" class="conversation" aria-live="polite" aria-label="完整对话记录"></div><button id="chat-new-reply" type="button" class="chat-new-reply" hidden>查看新回复 ↓</button><div id="chat-shortcuts" class="chat-shortcuts" hidden><div class="chat-shortcuts-main"><button id="add-followup-materials" type="button" class="secondary-button shortcut-upload">＋ 补充材料</button><button id="paste-followup-materials" type="button" class="secondary-button shortcut-paste">粘贴输出</button><button id="verify-latest" type="button" class="secondary-button shortcut-verify" data-intent="verify">核对新结果 →</button></div><span id="shortcut-hint">沿用当前排查</span></div><div id="conversation-composer"></div></section>
           <details id="analysis-details" class="analysis-details"><summary>本轮诊断详情与实验目标</summary>
           <ol id="diagnosis-progress" class="diagnosis-progress" aria-label="排查进度"><li>材料</li><li>分析</li><li>修改</li><li>复测</li></ol>
           <div class="interaction-actions"><button data-intent="ask">解释一下原因</button><button data-intent="repair">给我修改步骤</button></div>
@@ -216,7 +227,7 @@
     </details>
   </dialog>
   <dialog id="lab-connection" class="connection-dialog" aria-labelledby="devices-title">
-    <div class="connection-heading"><div class="connection-title"><span class="connection-title-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v12H4zM8 21h8M12 16v5"/></svg></span><div><h2 id="devices-title">我的实验电脑</h2><p class="connection-subtitle">设备接入与检查</p></div></div><div class="connection-heading-actions"><button id="devices-account" class="text-button" type="button">个人账号</button><button id="devices-close" class="connection-close" type="button" aria-label="关闭电脑连接窗口">×</button></div></div>
+    <div class="connection-heading"><div class="connection-title"><span class="connection-title-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v12H4zM8 21h8M12 16v5"/></svg></span><div><h2 id="devices-title">实验电脑 · MCP &amp; Computer Use</h2><p class="connection-subtitle">本地 MCP 协议桥接 · Huawei VRP / eNSP 控制台自动采集 · 云端工具回传</p></div></div><div class="connection-heading-actions"><button id="devices-account" class="text-button" type="button">个人账号</button><button id="devices-close" class="connection-close" type="button" aria-label="关闭电脑连接窗口">×</button></div></div>
     <div id="lab-connection-view"></div>
   </dialog>
   <dialog id="delete-session-dialog" class="delete-session-dialog" aria-labelledby="delete-session-title" aria-describedby="delete-session-note"><h3 id="delete-session-title">删除这次对话？</h3><p id="delete-session-note"></p><p id="delete-session-error" role="alert"></p><div class="delete-session-actions"><button id="cancel-delete-session" class="secondary-button" type="button" autofocus>取消</button><button id="confirm-delete-session" class="danger-button" type="button">删除对话</button></div></dialog>

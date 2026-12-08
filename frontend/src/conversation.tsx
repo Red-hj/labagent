@@ -41,11 +41,12 @@ interface ConversationProps {
   onMaterials: OpenMaterials;
 }
 
-function Evidence({turn, onMaterials}: {turn: Turn; onMaterials: OpenMaterials}) {
+function Evidence({turn, onMaterials, defaultOpen}: {turn: Turn; onMaterials: OpenMaterials; defaultOpen?: boolean}) {
   if (!turn.attempt) return null;
-  return <details className="chat-evidence">
+  const citationCount = turn.evidence?.length || 0;
+  return <details className="chat-evidence" open={defaultOpen || undefined}>
     <summary>
-      <span>本轮材料与依据{turn.material_changes?.changed && ` · ${turn.material_changes.items.length}份材料有变化`}</span>
+      <span>本轮材料与依据{citationCount > 0 ? ` · ${citationCount}处原文引用` : ""}{turn.material_changes?.changed && ` · ${turn.material_changes.items.length}份材料有变化`}</span>
     </summary>
     <div className="chat-evidence-body">
       {turn.summary && turn.summary !== turn.assistant && <p className="evidence-summary">{turn.summary}</p>}
@@ -81,10 +82,11 @@ function Evidence({turn, onMaterials}: {turn: Turn; onMaterials: OpenMaterials})
   </details>;
 }
 
-function TurnView({turn, onMaterials}: {turn: Turn; onMaterials: OpenMaterials}) {
+function TurnView({turn, onMaterials, isLatest}: {turn: Turn; onMaterials: OpenMaterials; isLatest?: boolean}) {
   const cancelled = turn.model_status === "cancelled";
   const failed = Boolean(turn.model_status && !["ok", "cancelled"].includes(turn.model_status));
   const names = turn.material_names || [];
+  const openEvidence = Boolean(isLatest && !failed && !cancelled && turn.material_changes?.changed);
   return <div className={"chat-turn" + (failed ? " chat-saved-error" : "") + (cancelled ? " chat-saved-cancelled" : "")} data-request-text={failed ? turn.user : undefined}>
     <div className="chat-message chat-user">
       <p className="chat-label">
@@ -115,13 +117,13 @@ function TurnView({turn, onMaterials}: {turn: Turn; onMaterials: OpenMaterials})
           </li>;
         })}
       </ol>}
-      <Evidence turn={turn} onMaterials={onMaterials}/>
+      <Evidence turn={turn} onMaterials={onMaterials} defaultOpen={openEvidence}/>
     </div>
   </div>;
 }
 
 export const SavedConversation = memo(function SavedConversation({turns, onMaterials}: ConversationProps) {
-  return <>{turns.map((turn, index) => <TurnView key={turn.attempt ?? index} turn={turn} onMaterials={onMaterials}/>)}</>;
+  return <>{turns.map((turn, index) => <TurnView key={turn.attempt ?? index} turn={turn} onMaterials={onMaterials} isLatest={index === turns.length - 1}/>)}</>;
 });
 
 interface MountedConversation extends ConversationProps {
