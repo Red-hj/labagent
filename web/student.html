@@ -41,7 +41,7 @@
     <button id="new-conversation" class="new-conversation" type="button"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>新建排障</button>
     <nav class="sidebar-functions" aria-label="实验工具">
       <button id="sidebar-knowledge" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a1 1 0 0 1 1-1h5l2 2h8a1 1 0 0 1 1 1v2M3 8v11h16l3-9H6l-3 9"/></svg>资料库</button>
-      <button id="open-replay-library" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v14H4zM10 9l5 3-5 3z"/></svg>录屏回放</button>
+      <button id="open-replay-library" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v14H4zM10 9l5 3-5 3z"/></svg>样例与回放</button>
     </nav>
     <label for="history-search" class="sr-only">搜索历史对话</label>
     <input id="history-search" type="search" placeholder="搜索历史…" maxlength="200" autocomplete="off">
@@ -161,6 +161,7 @@
             <button id="analyze" class="composer-send" type="button" aria-label="发送问题" title="发送（Enter）" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
           </div>
         </div>
+        <button id="open-use-examples" class="text-button start-samples" type="button" aria-haspopup="dialog" aria-controls="replay-library">使用样例</button>
         <p id="message" class="message" role="status" aria-live="polite"></p>
         <p id="material-source" class="material-source" hidden>当前包含演示材料</p>
         <p id="continuation-status" class="sr-only" role="status" hidden></p>
