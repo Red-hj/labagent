@@ -38,6 +38,7 @@ AREA_REQUIREMENT = re.compile(
     r"Area\s+(?P<area>\d+(?:\.\d+){0,3})(?=\s|[。；，、,.!?！？;]|$)", re.I)
 INSTRUCTION_FILE = re.compile(r"(?:实验|课程)(?:说明|要求|指导)|\b(?:instructions?|requirements?)\b", re.I)
 VRP_TABLE_SCOPE = re.compile(r"\s*Routing Tables?\s*:\s*(.+?)\s*", re.I)
+VRP_CONFIG_VERSION = re.compile(r"\[V\d+R\d+C\d+(?:SPC\d+)?\]", re.I)
 VRP_TABLE_COUNTS = re.compile(r"\s*Destinations\s*:\s*(\d{1,10})\s+Routes\s*:\s*(\d{1,10})\s*", re.I)
 OUTPUT_EXCERPT = re.compile(r"节选|摘录|片段|截断|未显示|\b(?:excerpt|truncated|partial)\b|^\s*(?:\.{3,}|…+)|-{2,}\s*More\s*-{2,}", re.I | re.M)
 
@@ -129,7 +130,8 @@ def evidence_blocks(sources, *, include_history=False):
         default_device = device
         for index in range(start, len(lines)):
             line = lines[index]
-            prompt = prompt_info(line)
+            version = command.casefold().startswith("display current-configuration") and VRP_CONFIG_VERSION.fullmatch(line.strip())
+            prompt = None if version else prompt_info(line)
             heading = DEVICE_SECTION.fullmatch(line)
             boundary = DOCUMENT_SECTION.fullmatch(line)
             if prompt or heading or boundary:

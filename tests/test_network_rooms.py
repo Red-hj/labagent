@@ -27,6 +27,20 @@ def network(materials):
 
 
 class MapTests(unittest.TestCase):
+    def test_native_topology_lists_disconnected_devices_and_preserves_physical_edges(self):
+        topology = "设备：R1\n设备：R2\n设备：交换机1\n设备：R3\nR1 -- 交换机1\n交换机1 -- R3"
+        shared_interface = "\ninterface GE0/0/0\n ip address 10.0.0.{} 255.255.255.0"
+        data = network({
+            "lab.topo": topology,
+            "R1.cfg": "sysname R1" + shared_interface.format(1),
+            "R2.cfg": "sysname R2" + shared_interface.format(2),
+        })
+        self.assertEqual({node["id"] for node in data["nodes"]}, {"R1", "R2", "交换机1", "R3"})
+        self.assertEqual([(edge["source"], edge["target"], edge["kind"]) for edge in data["links"]], [
+            ("R1", "交换机1", "declared"), ("交换机1", "R3", "declared"),
+        ])
+        self.assertEqual(data["links"][0]["evidence"][0]["quote"], "R1 -- 交换机1")
+
     def test_measured_lab02_map_matches_both_directions_and_raw_lines(self):
         root = ROOT / "data/team_cases/lab_02/map_materials"
         captures = {phase: {file.name: file.read_text(encoding="utf-8") for file in sorted((root / phase).iterdir())}

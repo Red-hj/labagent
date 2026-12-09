@@ -82,7 +82,7 @@ def console_outputs(area, protocol, received):
                f" Area: 0.0.0.{area}   (MPLS TE not enabled)\n"
                " IP Address     Type      State  Cost  Pri  DR         BDR\n"
                " 10.12.0.2     Broadcast BDR    1     1    10.12.0.1 10.12.0.2",
-               CONFIG: f"#\nsysname R2\n#\ninterface GigabitEthernet0/0/0\n ip address 10.12.0.2 255.255.255.0\n"
+               CONFIG: f"[V200R003C00]\n#\nsysname R2\n#\ninterface GigabitEthernet0/0/0\n ip address 10.12.0.2 255.255.255.0\n"
                f" ospf enable 1 area {area}\n#\nlocal-user test password cipher test-fixture\nreturn"},
     }
 
@@ -132,7 +132,7 @@ class ClassroomTests(unittest.TestCase):
                 passing = console_outputs(0, "OSPF", 5)["R1"][PING]
                 failing = console_outputs(0, "OSPF", 0)["R1"][PING]
                 lab = Mock()
-                lab.execute.side_effect = [{"text": body} for body in (
+                lab.execute.side_effect = [{"device": "R1", "command": PING, "text": body} for body in (
                     passing, passing.replace("2 ms", "8 ms"), passing.replace("10.2.2.2", "10.2.2.3"), failing, passing)]
                 website = Mock()
 
@@ -144,7 +144,7 @@ class ClassroomTests(unittest.TestCase):
                 website.post.side_effect = send_snapshot
                 collector = WatchCollector(lab, website)
                 for count, expected in (
-                    (1, "passed"), (1, "passed"), (2, "needs_evidence"), (3, "failed"), (4, "passed"),
+                    (1, "passed"), (2, "passed"), (3, "needs_evidence"), (4, "failed"), (5, "passed"),
                 ):
                     with self.subTest(status=expected):
                         collector.next_sample = 0
@@ -185,12 +185,12 @@ class ClassroomTests(unittest.TestCase):
 
     def test_watch_retries_the_saved_snapshot_and_discards_it_when_the_task_changes(self):
         lab = Mock()
-        lab.execute.return_value = {"text": "State: Full"}
+        lab.execute.return_value = {"device": "R1", "command": PEERS, "text": "State: Full"}
         website = Mock()
         website.post.side_effect = (ConnectionError("disconnected"), {"received": True},
                                     ConnectionError("disconnected"), {"received": True})
         collector = WatchCollector(lab, website)
-        check = {"tool": "lab_r1", "arguments": {"command": PEERS}}
+        check = {"device": "R1", "tool": "lab_r1", "arguments": {"command": PEERS}}
         first_task = {"id": "first", "checks": [check]}
         with self.assertRaises(ConnectionError):
             collector.update(first_task)
@@ -199,11 +199,11 @@ class ClassroomTests(unittest.TestCase):
         self.assertEqual(lab.execute.call_count, 1)
         self.assertEqual(website.post.call_args_list[0], website.post.call_args_list[1])
 
-        lab.execute.return_value = {"text": "State: Down"}
+        lab.execute.return_value["text"] = "State: Down"
         collector.next_sample = 0
         with self.assertRaises(ConnectionError):
             collector.update(first_task)
-        lab.execute.return_value = {"text": "State: Init"}
+        lab.execute.return_value["text"] = "State: Init"
         collector.update({"id": "second", "checks": [check]})
         self.assertEqual(lab.execute.call_count, 3)
         website.post.assert_called_with("/api/lab/agent/watch", {"id": "second", "outputs": ["State: Init"]})
@@ -260,10 +260,10 @@ class ClassroomTests(unittest.TestCase):
             student("/api/classroom/join", {"code": code})
             other("/api/classroom/student?code=" + code, status=403)
             other("/api/classroom/monitor?code=" + code, status=403)
-            student("/api/classroom/hint", {"code": code, "goal": "1", "level": 3}, status=403)
-            self.assertEqual(student("/api/classroom/hint", {"code": code, "goal": "1", "level": 2})["level"], 2)
-            student("/api/learning/unlock", {"code": "sample-code"})
-            self.assertIn("ospf enable 1 area 0", student("/api/classroom/hint", {"code": code, "goal": "1", "level": 3})["text"])
+            self.assertEqual(teacher("/api/classroom/template?preset=ensp-single-area")["goals"][3]["target"], "10.0.2.2")
+            restricted = teacher("/api/classroom/create", {"assignment": {**DEFAULT, "hint_limit": 2}}, status=201)["code"]
+            other("/api/classroom/join", {"code": restricted})
+            other("/api/classroom/hint", {"code": restricted, "goal": "1", "level": 3}, status=400)
 
             consoles = {}
             for device, outputs in console_outputs(1, "Static", 5).items():
@@ -299,9 +299,23 @@ class ClassroomTests(unittest.TestCase):
             self.assertIn(["R1", "R2"], [[edge["source"], edge["target"]] for edge in first["snapshot"]["topology"]["edges"]])
             self.assertNotIn("test-fixture", json.dumps(first))
             self.assertEqual(consoles["R1"].commands.count(PING), 1)
+            self.assertEqual([event["kind"] for event in first["timeline"]], ["watch_started", "sample"])
+            direction = student("/api/classroom/hint", {"code": code, "goal": "1", "level": 1})
+            self.assertIn("不一致", direction["finding"])
+            self.assertFalse(direction["evidence"])
+            method = student("/api/classroom/hint", {"code": code, "goal": "1", "level": 2})
+            self.assertIn("display ospf interface", method["text"])
+            self.assertTrue(method["evidence"])
+            framework = student("/api/classroom/hint", {"code": code, "goal": "1", "level": 3})
+            self.assertIn("ospf enable [进程号] area [区域]", framework["text"])
+            self.assertNotIn("ospf enable 1 area 0", framework["text"])
             consoles["R1"].outputs[PEERS] = consoles["R1"].outputs[PEERS].replace("36 sec", "32 sec")
             consoles["R1"].outputs[PING] = consoles["R1"].outputs[PING].replace("2 ms", "8 ms")
-            self.assertEqual(sample()["snapshot"]["updated_at"], first["snapshot"]["updated_at"])
+            heartbeat = sample()
+            self.assertGreater(heartbeat["last_read_at"], first["last_read_at"])
+            self.assertEqual(heartbeat["snapshot"]["updated_at"], first["snapshot"]["updated_at"])
+            self.assertEqual([event["kind"] for event in heartbeat["timeline"]],
+                             ["watch_started", "sample", "hint", "hint"])
 
             with ThreadPoolExecutor(1) as worker:
                 result = worker.submit(student, "/api/classroom/check", {"code": code, "goal": "1"})
@@ -316,6 +330,9 @@ class ClassroomTests(unittest.TestCase):
             self.assertEqual(fixed["grade"]["result"], 60)
             self.assertEqual(fixed["grade"]["autonomy"], 22.5)
             self.assertTrue(all(check["evidence"] for check in fixed["snapshot"]["checks"]))
+            self.assertEqual([event["kind"] for event in fixed["timeline"][-3:]],
+                             ["manual_check", "configuration", "retest"])
+            self.assertEqual(fixed["timeline"][-1]["passed"], 4)
             board = teacher("/api/classroom/monitor?code=" + code)
             self.assertEqual(board["students"][0]["grade"]["passed"], 4)
             self.assertTrue(board["students"][0]["active"])
@@ -364,6 +381,7 @@ class ClassroomTests(unittest.TestCase):
             scored = teacher("/api/classroom/monitor?code=" + code + "&student=" + student_user["id"])["students"][0]
             self.assertEqual(scored["grade"]["practice"], 10.0)
             self.assertEqual(scored["history"]["practice_credit"], 1.0)
+            self.assertEqual(scored["timeline"][-1]["kind"], "history")
             teacher("/api/classroom/review", {"code": code, "student": student_user["id"], "score": 95, "feedback": "邻居和路由已验证"})
             self.assertEqual(student("/api/classroom/student?code=" + code)["teacher_score"], 95)
 
@@ -378,3 +396,4 @@ class ClassroomTests(unittest.TestCase):
             record = restored.classroom.student(student_user["id"], code)
             self.assertEqual(record["teacher_score"], 95)
             self.assertEqual(record["grade"]["practice"], 10.0)
+            self.assertEqual(record["timeline"][-1]["kind"], "watch_stopped")

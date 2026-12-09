@@ -33,7 +33,7 @@ from .operation_history import inspect_history
 from .rooms import Rooms, RoomConflict
 from .personal import Personal, SignInError, COOKIE, LIFETIME
 from .lab_bridge import LabBridge
-from .classroom import Classroom, DEFAULT, PRACTICE, usable_observation, watch_plan
+from .classroom import Classroom, DEFAULT, ENSP_SAMPLE, PRACTICE, usable_observation, watch_plan
 from .observation_text import observation_material, safe_text
 from .tasks import Tasks
 from .task_control import task_control, check_cancelled, DiagnosisCancelled
@@ -360,7 +360,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"assignments": classroom.assignments(user)})
         if path == "/api/classroom/template":
             classroom.require_teacher(user)
-            return self.reply(DEFAULT)
+            return self.reply(ENSP_SAMPLE if query.get("preset") == ["ensp-single-area"] else DEFAULT)
         if path == "/api/classroom/monitor":
             result = classroom.monitor(user, code, query.get("student", [None])[0])
             for student in result["students"]:
@@ -369,7 +369,6 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply({"error": "未找到课堂接口"}, 404)
 
     def classroom_post(self, path, user, payload):
-        from .learning import solution_allowed, COOKIE as LEARNING_COOKIE
         classroom, owner = self.server.classroom, user["id"]
         bridge = self.server.lab_bridge
         code = payload.get("code", PRACTICE)
@@ -384,9 +383,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/classroom/watch":
             assignment = classroom.assignment(owner, code)
             if payload.get("enabled") is True:
-                bridge.set_watch(owner, code, partial(watch_plan, assignment))
+                bridge.set_watch(owner, code, partial(watch_plan, assignment),
+                                 on_change=partial(classroom.record_watch, owner, code, True))
             elif payload.get("enabled") is False:
-                bridge.set_watch(owner, code)
+                bridge.set_watch(owner, code, on_change=partial(classroom.record_watch, owner, code, False))
             else:
                 raise ValueError("请指定开启或暂停实时监测")
             return self.reply(bridge.watch_state(owner, code))
@@ -395,10 +395,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path in {"/api/classroom/hint", "/api/classroom/check"}:
             goal_id = payload.get("goal")
             if path.endswith("/hint"):
-                cookies = SimpleCookie(self.headers.get("Cookie", ""))
-                token = cookies[LEARNING_COOKIE].value if LEARNING_COOKIE in cookies else ""
-                return self.reply(classroom.guide(owner, code, goal_id, payload.get("level"),
-                    solution=solution_allowed(token, subject=owner)))
+                return self.reply(classroom.guide(owner, code, goal_id, payload.get("level")))
             assignment = classroom.assignment(owner, code)
             hint = classroom.guide(owner, code, goal_id, 1)
             observed = bridge.watch_check(owner, partial(watch_plan, assignment), hint["device"], hint["command"])

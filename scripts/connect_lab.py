@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from labagent.mcp_client import LabMCPTools, MCPError, NoRedirect
 from labagent.device_console import ConsoleError, ping_commands
-from labagent.observation_text import observation_state, safe_text
+from labagent.observation_text import safe_text
 
 
 class Website:
@@ -73,14 +73,14 @@ class WatchCollector:
     """Sample one check at a time so browser requests can run between checks."""
     def __init__(self, lab, website):
         self.lab, self.website = lab, website
-        self.watch_id, self.next_sample, self.previous = None, 0, None
+        self.watch_id, self.next_sample = None, 0
         self.results = []
         self.pending = None
 
     def update(self, watch):
         watch_id = watch["id"] if watch else None
         if self.watch_id != watch_id:
-            self.watch_id, self.next_sample, self.previous = watch_id, 0, None
+            self.watch_id, self.next_sample = watch_id, 0
             self.results = []
             self.pending = None
         if not watch or time.monotonic() < self.next_sample:
@@ -92,6 +92,9 @@ class WatchCollector:
         check = checks[len(self.results)]
         try:
             result = self.lab.execute(check["tool"], check["arguments"])
+            if (result["device"].casefold() != check["device"].casefold()
+                    or result["command"] != check["arguments"]["command"]):
+                raise MCPError("设备或命令与本轮采集计划不符")
             text = safe_text(result["text"])
             value = text if text.strip() and len(text.encode()) <= 24_000 else None
         except (MCPError, ValueError, KeyError):
@@ -99,26 +102,17 @@ class WatchCollector:
         self.results.append(value)
         if len(self.results) < len(checks):
             return
-        state = [None if value is None else observation_state(item["arguments"]["command"], value)
-                 for item, value in zip(checks, self.results)]
-        outputs, self.results = self.results, []
-        if state != self.previous:
-            self.pending = (outputs, state)
-            self.send_snapshot()
-        else:
-            self.next_sample = time.monotonic() + 8
+        self.pending, self.results = self.results, []
+        self.send_snapshot()
 
     def send_snapshot(self):
-        outputs, state = self.pending
         try:
-            reply = self.website.post("/api/lab/agent/watch", {"id": self.watch_id, "outputs": outputs})
+            self.website.post("/api/lab/agent/watch", {"id": self.watch_id, "outputs": self.pending})
         except MCPError:
             self.pending = None
             raise
         else:
             self.pending = None
-            if reply.get("received"):
-                self.previous = state
         finally:
             self.next_sample = time.monotonic() + 8
 

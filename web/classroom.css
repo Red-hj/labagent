@@ -197,13 +197,27 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 6px; }
   border-radius: 10px;
   background: var(--subtle);
 }
-.node-row, .edge-row { display: flex; align-items: stretch; gap: 8px; flex-wrap: wrap; }
-.node, .edge { min-width: 0; max-width: 100%; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
-.node { flex: 1 1 115px; padding: 8px 10px; background: var(--surface); }
-.node small { display: block; margin-top: 3px; font-size: .74rem; }
-.edge { padding: 4px 8px; font-size: .8rem; color: var(--muted); }
-.node[data-state="failed"], .state[data-state="failed"] { color: var(--error); background: var(--error-bg); }
-.node[data-state="passed"], .state[data-state="passed"] { color: var(--good); background: var(--good-bg); }
+.classroom-graph { overflow: auto; max-height: min(470px, 68vh); background: var(--surface); border: 1px solid var(--line); border-radius: 9px; }
+.classroom-graph svg { display: block; width: 100%; }
+.classroom-graph line { stroke: var(--muted); stroke-width: 2; }
+.classroom-graph line[data-kind="subnet"] { stroke-dasharray: 5 5; }
+.classroom-graph g { cursor: pointer; }
+.classroom-graph rect { fill: var(--surface); stroke: var(--line); stroke-width: 2; }
+.classroom-graph text { fill: var(--muted); font-size: 11px; }
+.classroom-graph .graph-label { fill: var(--ink); font-size: 16px; font-weight: 700; }
+.classroom-graph .graph-address { font: 10.5px ui-monospace, Consolas, monospace; }
+.classroom-graph [data-state="failed"] rect, .classroom-graph [data-state="missing"] rect { fill: var(--error-bg); stroke: var(--error); }
+.classroom-graph [data-state="passed"] rect { fill: var(--good-bg); stroke: var(--good); }
+.classroom-graph [aria-pressed="true"] rect, .classroom-graph g:focus-visible rect { stroke-width: 3; stroke: var(--accent); }
+.graph-legend, .classroom-map-detail p, .classroom-process li { margin: 0; font-size: .82rem; color: var(--muted); }
+.classroom-map-detail { min-width: 0; display: grid; gap: 6px; overflow-wrap: anywhere; }
+.map-ports, .classroom-process ol { margin: 2px 0; padding-inline-start: 20px; font-size: .85rem; }
+.map-goal { padding-block-start: 6px; border-top: 1px solid var(--line); }
+.map-goal-action { text-align: left; padding: 4px 7px; margin-bottom: 4px; color: var(--accent); }
+.classroom-process { margin: 12px 0; }
+.classroom-process ol { display: grid; gap: 5px; }
+.state[data-state="failed"] { color: var(--error); background: var(--error-bg); }
+.state[data-state="passed"] { color: var(--good); background: var(--good-bg); }
 .goals { display: grid; gap: 6px; padding: 0; margin: 0; list-style: none; }
 .goals li, .goal-button { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
 .goals li { min-height: 42px; }
@@ -213,6 +227,7 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 6px; }
 .state { flex-shrink: 0; padding: 3px 7px; border-radius: 6px; color: var(--muted); background: var(--subtle); font-size: .78rem; font-weight: 650; }
 
 .step-card { margin-top: 12px; padding: 14px; background: var(--subtle); border: 1px solid var(--line); border-radius: 11px; }
+.step-finding { margin: 10px 0 0; font-weight: 650; }
 .step-body { margin-top: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .levels, .step-check { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 11px; }
 .levels button { min-height: 38px; padding: 5px 8px; font-size: .82rem; }
@@ -224,8 +239,6 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 6px; }
 code, pre { font: .81rem/1.55 ui-monospace, Consolas, monospace; }
 code { min-width: 0; overflow-wrap: anywhere; }
 pre { max-height: 255px; max-width: 100%; overflow: auto; margin: 7px 0 0; padding: 9px 11px; border-radius: 8px; background: var(--subtle); color: var(--ink); }
-.unlock-box { margin-top: 12px; }
-.unlock-box input { flex: 1 1 180px; min-width: 0; }
 .evidence-stack, .detail-evidence-col { min-width: 0; }
 .evidence-stack { display: grid; gap: 8px; }
 .evidence-capture, .history-submit-box { padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; }

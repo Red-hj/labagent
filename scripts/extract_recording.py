@@ -79,13 +79,11 @@ def extract_image(folder):
         update(progress=25, width=image.width, height=image.height, message="正在识别截图中的命令、报错和输出")
         result = create_ocr()(np.asarray(image), use_cls=False)
         regions = image_regions(result)
-        if not regions:
-            raise ValueError("截图中没有读到清晰文字，请放大报错窗口后重新截图")
-        transcript = "\n".join(row["text"] for row in regions) + "\n"
+        transcript = "\n".join(row["text"] for row in regions) + "\n" if regions else "截图中没有识别到文字。"
         (folder / "transcript.log").write_text(transcript, encoding="utf-8")
         update(status="ready", progress=100, regions=regions,
                material_name=f"{Path(status['name']).stem[:40]}-{status['id'][:6]}-截图识别.log",
-               message=f"已提取{len(regions)}行文字，可以查看原图或开始诊断")
+               message=f"已提取{len(regions)}行文字，可以查看原图" if regions else "原图已保存，截图中没有识别到文字")
     except Exception as error:
         message = "图片无法读取，请重新导出为PNG或JPG" if isinstance(error, (UnidentifiedImageError, OSError)) else str(error)[:200]
         update(status="error", message=message)

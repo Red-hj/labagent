@@ -110,14 +110,17 @@
           <div class="step-card">
             <h3 id="step-title">等待设备采集</h3>
             <div class="levels" id="levels" role="group" aria-label="提示等级选择" hidden>
-              <button type="button" data-level="1">Lv1 方向提示</button>
-              <button type="button" data-level="2">Lv2 细化引导</button>
-              <button type="button" data-level="3">Lv3 教师授权</button>
+              <button type="button" data-level="1">Lv1 排查方向</button>
+              <button type="button" data-level="2">Lv2 核对方法</button>
+              <button type="button" data-level="3">Lv3 操作框架</button>
             </div>
-            <p id="step-text" class="step-body" aria-live="polite"></p>
+            <div aria-live="polite">
+              <p id="step-finding" class="step-finding"></p>
+              <p id="step-text" class="step-body"></p>
+            </div>
 
             <div class="step-check" id="step-check" hidden>
-              <div class="cli-box">
+              <div id="step-command-box" class="cli-box">
                 <span class="cli-badge">MCP 远程执行</span>
                 <span class="cli-prompt" aria-hidden="true">&gt;</span>
                 <code id="step-command"></code>
@@ -126,11 +129,6 @@
             </div>
             <pre id="check-output" class="terminal-pre" hidden></pre>
 
-            <form id="unlock-form" class="unlock-box inline" hidden>
-              <label class="sr-only" for="unlock-code">解答授权码</label>
-              <input type="password" id="unlock-code" placeholder="输入老师提供的解答授权码" autocomplete="off" required>
-              <button type="submit" class="primary">验证并查看</button>
-            </form>
           </div>
 
           <div class="sub-heading evidence-heading-row">
@@ -194,7 +192,7 @@
               <select name="hint_limit">
                 <option value="1">仅 Lv1 方向提示（严格考核）</option>
                 <option value="2" selected>允许 Lv1–Lv2 细化引导（常规实验）</option>
-                <option value="3">开放至 Lv3 授权解答（课堂练习）</option>
+                <option value="3">开放至 Lv3 操作框架（课堂练习）</option>
               </select>
             </label>
           </div>
@@ -203,6 +201,7 @@
           <div class="inline builder-actions">
             <button id="add-goal" type="button">＋ 添加验收目标</button>
             <button id="load-example" type="button">带入 OSPF 标准示例</button>
+            <button id="load-ensp-example" type="button">带入 eNSP 单区域样例</button>
             <button type="submit" class="primary">立即发布任务</button>
           </div>
         </form>
