@@ -139,12 +139,14 @@
             </div>
             <div class="composer-text">
               <label for="problem" class="sr-only">描述实验问题</label>
-              <textarea id="problem" rows="1" placeholder="描述实验问题，或直接粘贴配置与截图..."></textarea>
+              <textarea id="problem" rows="1"></textarea>
               <div id="conversation-composer"></div>
             </div>
             <div class="composer-device">
               <button id="devices-entry" class="devices-entry" type="button" aria-controls="lab-connection" aria-expanded="false" aria-describedby="device-tooltip">
-                <span class="device-monitor" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM8 21h8m-4-4v4"/></svg></span><span class="device-spinner" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9"/></svg></span><span class="device-pill-dot" aria-hidden="true"></span><span id="devices-entry-label">连接电脑</span>
+                <svg class="device-link-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13.5a4 4 0 0 0 5.7 0l3.8-3.8a4 4 0 0 0-5.7-5.7L12 5.8m2 4.7a4 4 0 0 0-5.7 0l-3.8 3.8a4 4 0 0 0 5.7 5.7l1.8-1.8"/></svg>
+                <span class="device-spinner" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9"/></svg></span>
+                <span class="device-pill-dot" aria-hidden="true"></span><span id="devices-entry-label">连接电脑</span>
               </button>
               <span id="device-tooltip" class="device-tooltip" role="tooltip">直连本地电脑，自动读取 eNSP / VRP 终端</span>
               <section id="device-status-popover" class="device-popover" aria-labelledby="device-status-title" popover>
@@ -161,7 +163,6 @@
             <button id="analyze" class="composer-send" type="button" aria-label="发送问题" title="发送（Enter）" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
           </div>
         </div>
-        <button id="open-use-examples" class="text-button start-samples" type="button" aria-haspopup="dialog" aria-controls="replay-library">使用样例</button>
         <p id="message" class="message" role="status" aria-live="polite"></p>
         <p id="material-source" class="material-source" hidden>当前包含演示材料</p>
         <p id="continuation-status" class="sr-only" role="status" hidden></p>
