@@ -11,11 +11,11 @@
   const MAJOR_EVERY = 4;
   const HOVER_RADIUS = 118;
   const HOVER_RADIUS_SQ = HOVER_RADIUS * HOVER_RADIUS;
-  const RIPPLE_DURATION = 1.75;
-  const RIPPLE_RING_WIDTH = 62;
-  const RIPPLE_PEAK_DIST = 115;
-  const RIPPLE_TRAIL_LAG = 76;
-  const MAX_RIPPLES = 5;
+  const RIPPLE_DURATION = 0.9;
+  const RIPPLE_RING_WIDTH = 38;
+  const RIPPLE_PEAK_DIST = 68;
+  const RIPPLE_STRENGTH = 0.36;
+  const MAX_RIPPLES = 2;
   const CORNER_R = 2.4;
 
   // Frame-rate-independent time constants (seconds): prompt rise, slow graceful descent!
@@ -459,9 +459,8 @@
     smoothX += (mouseX - smoothX) * smoothLerp;
     smoothY += (mouseY - smoothY) * smoothLerp;
 
-    const maxRippleR = Math.min(680, Math.hypot(width, height) * 0.65);
+    const maxRippleR = Math.min(300, Math.hypot(width, height) * 0.38);
     const activeRipples = [];
-    let hoverDip = 1;
 
     for (let r = ripples.length - 1; r >= 0; r--) {
       const age = (now - ripples[r].start) * 0.001;
@@ -473,21 +472,12 @@
         const progress = 1 - inv * Math.sqrt(inv);
         const waveR = progress * maxRippleR;
         const timeFade = Math.pow(inv, 0.65);
-        if (age < 0.62) {
-          const cdx = smoothX - ripples[r].x;
-          const cdy = smoothY - ripples[r].y;
-          if (cdx * cdx + cdy * cdy < HOVER_RADIUS_SQ) {
-            const t = 1 - age / 0.62;
-            const dip = 1 - 0.86 * t * t;
-            if (dip < hoverDip) hoverDip = dip;
-          }
-        }
         activeRipples.push({
           x: ripples[r].x,
           y: ripples[r].y,
           waveR,
           outerBound: waveR + RIPPLE_RING_WIDTH,
-          innerBound: Math.max(0, waveR - RIPPLE_RING_WIDTH - RIPPLE_TRAIL_LAG - 8),
+          innerBound: Math.max(0, waveR - RIPPLE_RING_WIDTH),
           timeFade
         });
       }
@@ -527,7 +517,7 @@
           const d2 = dx * dx + dy * dy;
           if (d2 >= HOVER_RADIUS_SQ) continue;
           const raw = 1 - d2 * invHoverSq;
-          const hz = Math.pow(raw, 1.95) * hoverDip;
+          const hz = Math.pow(raw, 1.95);
           if (hz <= 0.002) continue;
           const idx = rowOff + i;
           activateCell(idx);
@@ -539,10 +529,8 @@
       }
     }
 
-    // 2. Click ripples: swells higher leaving click center, then tapers outward
+    // 2. A single low-amplitude ring that fades as it moves outward.
     const invRingW = 1 / RIPPLE_RING_WIDTH;
-    const subWidth = RIPPLE_RING_WIDTH * 0.78;
-    const invSubW = 1 / subWidth;
     const invMaxR = 1 / maxRippleR;
 
     for (let r = 0; r < activeRipples.length; r++) {
@@ -569,19 +557,9 @@
           if (d2 >= ob2 || d2 < ib2) continue;
 
           const dist = Math.sqrt(d2);
-          let ringShape = 0;
-          const d1 = Math.abs(dist - rp.waveR);
-          if (d1 < RIPPLE_RING_WIDTH) {
-            const w1 = 1 - (d1 * invRingW) * (d1 * invRingW);
-            ringShape += w1 * w1;
-          }
-          if (rp.waveR > RIPPLE_TRAIL_LAG * 0.9) {
-            const dTrail = Math.abs(dist - (rp.waveR - RIPPLE_TRAIL_LAG));
-            if (dTrail < subWidth) {
-              const w2 = 1 - (dTrail * invSubW) * (dTrail * invSubW);
-              ringShape += 0.34 * w2 * w2;
-            }
-          }
+          const ringOffset = (dist - rp.waveR) * invRingW;
+          const ringWeight = 1 - ringOffset * ringOffset;
+          const ringShape = ringWeight * ringWeight;
           if (ringShape <= 0.002) continue;
 
           const s = dist < RIPPLE_PEAK_DIST ? dist / RIPPLE_PEAK_DIST : 1;
@@ -589,7 +567,7 @@
           const dn = dist * invMaxR;
           const fadeD = 1 - Math.pow(dn, 1.55);
           const decayOut = fadeD > 0 ? Math.pow(fadeD, 1.9) : 0;
-          const rz = ringShape * surgeUp * decayOut * rp.timeFade;
+          const rz = RIPPLE_STRENGTH * ringShape * surgeUp * decayOut * rp.timeFade;
 
           if (rz > 0.002) {
             const idx = rowOff + i;
@@ -672,8 +650,10 @@
 
   function onPointerDown(event) {
     if (paused || event.button !== 0) return;
-    const overOverlay = event.target instanceof Element && Boolean(event.target.closest("header, #session-sidebar, dialog[open]"));
-    if (overOverlay) return;
+    const interactive = event.target instanceof Element && event.target.closest(
+      "header, #session-sidebar, dialog[open], button, a, input, textarea, select, label, summary, [contenteditable]"
+    );
+    if (interactive) return;
     if (ripples.length >= MAX_RIPPLES) {
       ripples.shift();
     }
