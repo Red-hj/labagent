@@ -8,7 +8,24 @@ import re
 from .engine import fingerprint
 from .operation_history import prompt_info
 from .parser import interface_id, parse_config
-from .connectivity import parse_ping_records
+from .connectivity import IP, parse_ping_records
+
+
+VRP_INTERFACE_BRIEF_ROW = re.compile(r"(\S+)\s+(" + IP.pattern + r")/(\d+)\s+(\*?down|up)\s+(?:down|up)\b.*", re.I)
+VRP_OSPF_AREA = re.compile(r"\s*Area:\s+(" + IP.pattern + r")(?:\s+.*)?", re.I)
+VRP_OSPF_INTERFACE_ROW = re.compile(r"\s*(" + IP.pattern + r")\s+\S+\s+\S+\s+\d+\s+\d+(?:\s+.*)?")
+
+
+def vrp_ospf_interface_areas(lines):
+    area = None
+    area_line = None
+    for number, line in enumerate(lines, 1):
+        if line.strip().casefold().startswith("ospf process "):
+            area = None
+        elif match := VRP_OSPF_AREA.fullmatch(line):
+            area, area_line = match[1], number
+        elif area and (match := VRP_OSPF_INTERFACE_ROW.fullmatch(line)):
+            yield match[1], area, area_line, number
 
 
 FRR_ROUTE_LEGEND = re.compile(r">\s*-\s*selected route,\s*\*\s*-\s*FIB route", re.I)
