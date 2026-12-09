@@ -143,8 +143,7 @@ function setBusy(value) {
   window.LabConversation.configureComposer($("conversation-composer"), {
     embedded:true, disabled:materialLoading || workspaceTransfer || legacySession,
     canSend:!busy && modelReady && !sessionProblem && !legacySession,
-    sending:Boolean(busy && activeRequest), placeholder:busy && activeRequest ? "可以先写下一条，回复后再发送…" :
-      window.LabLearning?.enabled() ? "说说你刚做了什么、看到了什么，或哪里还不懂…" : "继续追问，或粘贴新的复测输出…"
+    sending:Boolean(busy && activeRequest), placeholder:""
   });
   $("demo-case").disabled = busy || Boolean(sessionId) || demoActive;
   $("load-demo").disabled = busy || Boolean(sessionId) || demoActive;
@@ -1056,13 +1055,11 @@ $("conversation-composer").addEventListener("input", event => {
   if (event.target.id === "followup-message") syncComposerSend(event.target.value);
 });
 
-function openReplayLibrary() {
+$("open-replay-library").addEventListener("click", () => {
   window.LabHistory.closeDrawer();
   $("show-current-replay").hidden = $("process-section").hidden && $("repair-section").hidden;
   $("replay-library").showModal();
-}
-$("open-use-examples").addEventListener("click", openReplayLibrary);
-$("open-replay-library").addEventListener("click", openReplayLibrary);
+});
 function showCurrentReplay() {
   $("replay-library").close();
   window.LabWorkspace.showDiagnosis();

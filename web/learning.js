@@ -35,8 +35,6 @@ window.LabLearning = (() => {
       get("learning-solution-option").disabled = !unlocked;
       get("learning-unlock").hidden = !data.can_unlock;
       if (active) {
-        get("problem").placeholder = "做到哪一步了？哪里不懂，或出现了什么现象？还没准备好截图也可以先问。";
-        get("followup-message").placeholder = "说说你刚做了什么、看到了什么，或哪里还不懂…";
         document.querySelectorAll('.interaction-actions [data-intent="repair"]').forEach(button => { button.textContent = "引导我做下一步"; });
         note("先给一小步提示，操作后把观察结果发回来；还不懂时可以继续拆解。");
       }
