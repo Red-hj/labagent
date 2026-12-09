@@ -1056,11 +1056,13 @@ $("conversation-composer").addEventListener("input", event => {
   if (event.target.id === "followup-message") syncComposerSend(event.target.value);
 });
 
-$("open-replay-library").addEventListener("click", () => {
+function openReplayLibrary() {
   window.LabHistory.closeDrawer();
   $("show-current-replay").hidden = $("process-section").hidden && $("repair-section").hidden;
   $("replay-library").showModal();
-});
+}
+$("open-use-examples").addEventListener("click", openReplayLibrary);
+$("open-replay-library").addEventListener("click", openReplayLibrary);
 function showCurrentReplay() {
   $("replay-library").close();
   window.LabWorkspace.showDiagnosis();

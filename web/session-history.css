@@ -295,6 +295,14 @@
   letter-spacing: -.025em;
 }
 .workspace.is-start .result-card { display: none; }
+.start-samples {
+  display: block;
+  min-height: 36px;
+  margin: 8px auto 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.workspace:not(.is-start) .start-samples { display: none; }
 .workspace:not(.is-start) {
   display: flex;
   flex-direction: column;
