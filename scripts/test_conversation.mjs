@@ -84,3 +84,13 @@ assert.ok(rich.includes("inline-code"));
 assert.ok(rich.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
 assert.ok(!rich.includes("<script>alert(1)</script>"));
 assert.ok(!rich.includes("style=\""));
+
+for (const action of ["display ospf peer brief", "在 R1 执行 display ospf peer brief，保留输出。"]) {
+  const assistant = ["GE0/0/1 已启用。", action, "检查 10.3.3.3/32。", "收到了邻居通告吗？"].join("\n\n");
+  const guided = render([{attempt:1, user:"请检查 OSPF", assistant, steps:[action]}]);
+  assert.equal((guided.match(/class="diag-block is-/g) || []).length, 4);
+  assert.equal((guided.match(/aria-label="复制命令"/g) || []).length, 1);
+  assert.equal((guided.match(/display ospf peer brief/g) || []).length, 1);
+  assert.ok(guided.includes('class="tech-token">10.3.3.3/32'));
+  assert.ok(guided.includes('class="tech-token">GE0/0/1'));
+}

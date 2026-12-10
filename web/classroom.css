@@ -1,6 +1,8 @@
 :root {
   color-scheme: light;
-  font: 15px/1.55 "Inter", "Microsoft YaHei", system-ui, sans-serif;
+  --font-sans: "HarmonyOS Sans SC", "MiSans", "Source Han Sans SC", "Noto Sans SC", "PingFang SC", "Segoe UI Variable Text", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "Cascadia Code", "SFMono-Regular", "Consolas", "Liberation Mono", "Microsoft YaHei UI", monospace;
+  font: 15px/1.6 var(--font-sans);
   --bg: #f5f8fc;
   --surface: #fff;
   --subtle: #f1f6fb;

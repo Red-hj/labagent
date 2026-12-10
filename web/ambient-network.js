@@ -96,17 +96,17 @@
     cachedPal = dark
       ? {
           dark: true,
-          minor: "rgba(148, 163, 184, 0.056)",
-          major: "rgba(56, 189, 248, 0.086)",
+          minor: "rgba(148, 163, 184, 0.036)",
+          major: "rgba(56, 189, 248, 0.056)",
           capBase: "#101d34",
           sideBase: [7, 13, 26],
-          shadowColor: "rgba(0, 0, 0, 0.82)",
+          shadowColor: "rgba(0, 0, 0, 0.45)",
           creaseRgb: "0, 0, 0",
-          creaseAlpha: 0.42,
+          creaseAlpha: 0.3,
           borderRgb: "56, 189, 248",
           specularRgb: "186, 230, 253",
-          specularAlpha: 0.56,
-          peakAlpha: 0.54,
+          specularAlpha: 0.38,
+          peakAlpha: 0.28,
           topRgb: [45, 212, 191],
           midRgb: [56, 189, 248],
           coreRgb: [125, 211, 252],
@@ -114,17 +114,17 @@
         }
       : {
           dark: false,
-          minor: "rgba(15, 23, 42, 0.046)",
-          major: "rgba(2, 132, 199, 0.074)",
+          minor: "rgba(15, 23, 42, 0.03)",
+          major: "rgba(2, 132, 199, 0.048)",
           capBase: "#ffffff",
-          sideBase: [194, 213, 232],
-          shadowColor: "rgba(15, 23, 42, 0.24)",
+          sideBase: [206, 220, 235],
+          shadowColor: "rgba(15, 23, 42, 0.11)",
           creaseRgb: "15, 23, 42",
-          creaseAlpha: 0.09,
+          creaseAlpha: 0.06,
           borderRgb: "2, 132, 199",
           specularRgb: "255, 255, 255",
-          specularAlpha: 0.96,
-          peakAlpha: 0.37,
+          specularAlpha: 0.82,
+          peakAlpha: 0.19,
           topRgb: [13, 148, 136],
           midRgb: [2, 132, 199],
           coreRgb: [14, 165, 233],
@@ -637,7 +637,9 @@
   }
 
   function onPointerMove(event) {
-    const overOverlay = event.target instanceof Element && Boolean(event.target.closest("#session-sidebar, dialog[open]"));
+    const overOverlay = event.target instanceof Element && Boolean(
+      event.target.closest("header, #session-sidebar, dialog[open], .result-card, .input-card, .card, .omni-composer")
+    );
     if (smoothX < -1000) {
       smoothX = event.clientX;
       smoothY = event.clientY;
@@ -651,7 +653,7 @@
   function onPointerDown(event) {
     if (paused || event.button !== 0) return;
     const interactive = event.target instanceof Element && event.target.closest(
-      "header, #session-sidebar, dialog[open], button, a, input, textarea, select, label, summary, [contenteditable]"
+      "header, #session-sidebar, dialog[open], .result-card, .input-card, .card, .omni-composer, button, a, input, textarea, select, label, summary, [contenteditable]"
     );
     if (interactive) return;
     if (ripples.length >= MAX_RIPPLES) {

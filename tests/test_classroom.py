@@ -15,8 +15,9 @@ from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
 from unittest.mock import Mock, patch
 
-from labagent.classroom import (Classroom, CONFIG, DEFAULT, DEFAULT_ASSIGNMENT, INTERFACES,
-                               OSPF_INTERFACES, PEERS, PRACTICE, ROUTES, assess, history_credit)
+from labagent.classroom import (Classroom, CONFIG, DEFAULT, DEFAULT_ASSIGNMENT, ENSP_SAMPLE, INTERFACES,
+                               OSPF_INTERFACES, PEERS, PRACTICE, ROUTES, assess, assignment_fields,
+                               history_credit, watch_plan)
 from labagent.device_console import ConsoleError, probe_connectivity
 from labagent.mcp_client import LabMCPTools
 from labagent.operation_history import inspect_history
@@ -88,6 +89,26 @@ def console_outputs(area, protocol, received):
 
 
 class ClassroomTests(unittest.TestCase):
+    def test_watch_reads_interfaces_on_connected_topology_devices_without_goals(self):
+        assignment = assignment_fields(ENSP_SAMPLE)
+        devices = {"r1": "R1", "r3": "R3", "other": "Other"}
+        tools = [{"function": {"name": name, "parameters": {"properties": {"command": {"enum": commands}}}}}
+                 for name, commands in (("r1", [ROUTES, INTERFACES]), ("r3", [INTERFACES, CONFIG]),
+                                        ("other", [INTERFACES]))]
+        checks = watch_plan(assignment, tools, devices)
+        self.assertEqual([(item["device"], item["arguments"]["command"]) for item in checks],
+                         [("R1", ROUTES), ("R1", INTERFACES), ("R3", INTERFACES)])
+        self.assertEqual(watch_plan(assignment, tools[1:], devices), [])
+
+        outputs = [None, "GigabitEthernet0/0/0 10.0.123.1/24 up up", "GE0/0/0 10.0.123.3/24 up up"]
+        snapshot = assess(assignment, checks, outputs)
+        self.assertEqual(snapshot["devices"], {"R1": True, "R3": True})
+        router = next(node for node in snapshot["topology"]["nodes"] if node["id"] == "R3")
+        self.assertEqual(router["interfaces"][0]["address"], "10.0.123.3")
+        self.assertEqual({frozenset((edge["source"], edge["target"])) for edge in snapshot["topology"]["edges"]},
+                         {frozenset((name, "CLOUD1")) for name in ("R1", "R2", "R3")})
+        self.assertEqual([item["status"] for item in snapshot["checks"]], ["needs_evidence"] * 4)
+
     def test_classroom_area_uses_vrp_interface_address_and_original_quotes(self):
         commands = (INTERFACES, OSPF_INTERFACES)
         checks = [{"device": "R2", "arguments": {"command": command}} for command in commands]

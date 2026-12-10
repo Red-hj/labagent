@@ -177,7 +177,6 @@ window.LabHistory = (() => {
   function renderTurns(turns) {
     window.LabConversation.renderTurns($("conversation"), turns, showMaterials);
     $("conversation-count").textContent = `${turns.length} 轮对话 · 可继续排查`;
-    $("conversation").scrollTop = $("conversation").scrollHeight;
   }
   function init(context) {
     c = context;

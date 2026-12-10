@@ -696,10 +696,23 @@ function requestState(state, text) {
   $("request-status-text").textContent = text;
   if (state !== "pending") { clearInterval(requestTimer); requestTimer = null; $("request-elapsed").textContent = ""; }
 }
-function pendingTurn(text) {
-  window.LabConversation.beginPending($("conversation"), {text, type:activeRequest?.type || "ask", materialCount:materials.size, started:activeRequest?.started || Date.now()});
-  $("conversation").scrollTop = $("conversation").scrollHeight;
+function nearConversationEnd() {
+  const bottom = $("conversation").getBoundingClientRect().bottom;
+  const dockTop = $("input-card").getBoundingClientRect().top;
+  return bottom - Math.min(dockTop, window.innerHeight) < 80;
+}
+function showLatestReply() {
   $("chat-new-reply").hidden = true;
+  $("conversation").querySelector(".chat-history > .chat-turn:last-child .chat-assistant")
+    ?.scrollIntoView({block:"start"});
+}
+function pendingTurn(text) {
+  const conversation = $("conversation");
+  window.LabConversation.beginPending(conversation, {text, type:activeRequest?.type || "ask", materialCount:materials.size, started:activeRequest?.started || Date.now()});
+  $("chat-new-reply").hidden = true;
+  const dockTop = $("input-card").getBoundingClientRect().top;
+  const belowDock = conversation.getBoundingClientRect().bottom - Math.min(dockTop, window.innerHeight);
+  if (belowDock > 0) window.scrollBy(0, belowDock + 8);
 }
 function updatePendingTime() {
   if (!activeRequest) return;
@@ -768,10 +781,10 @@ async function performInteraction(type, text) {
 }
 
 function renderConversation(turns) {
-  const conversation = $("conversation"), position = conversation.scrollTop;
-  const atBottom = conversation.scrollHeight - conversation.clientHeight - position < 80;
+  const followReply = activeRequest && (!activeRequest.sessionId || nearConversationEnd());
   window.LabHistory.renderTurns(turns);
-  if (!atBottom) { conversation.scrollTop = position; $("chat-new-reply").hidden = false; }
+  $("chat-new-reply").hidden = !activeRequest || Boolean(followReply);
+  if (followReply) showLatestReply();
 }
 
 function renderChecks(checks) {
@@ -1002,34 +1015,23 @@ function updateSessionOverview(result, analysis, requests) {
 
   const actions = element("div", undefined, "overview-actions");
   if (sessionId) {
-    const sourceBtn = element("button", "查看原文快照", "text-button overview-source-btn");
+    const sourceBtn = element("button", "原文快照", "text-button overview-source-btn");
     sourceBtn.type = "button";
     sourceBtn.addEventListener("click", () => window.LabHistory.openLatestMaterials?.());
     actions.append(sourceBtn);
   }
-  const detailToggle = element("button", $("analysis-details").open ? "收起详情" : "展开目标与证据", "text-button overview-detail-toggle");
+  const detailToggle = element("button", $("analysis-details").open ? "收起依据面板" : "目标与依据", "text-button overview-detail-toggle");
   detailToggle.type = "button";
+  detailToggle.id = "overview-detail-toggle";
   detailToggle.addEventListener("click", () => {
     const details = $("analysis-details");
     details.open = !details.open;
-    detailToggle.textContent = details.open ? "收起详情" : "展开目标与证据";
+    detailToggle.textContent = details.open ? "收起依据面板" : "目标与依据";
+    if (details.open) details.scrollIntoView({behavior:"smooth", block:"nearest"});
   });
   actions.append(detailToggle);
   top.append(actions);
   bar.append(top);
-
-  const summaryText = ok ? (analysis.summary || result.hint || "") : (result.llm?.message || "");
-  const nextStep = analysis.steps?.[0] || (requests[0] ? `补充 ${requests[0].device}：${requests[0].information}` : "");
-  if (summaryText || nextStep) {
-    const digest = element("div", undefined, "overview-digest");
-    if (summaryText) digest.append(element("p", summaryText, "overview-summary"));
-    if (nextStep && stageKind !== "passed") {
-      const nextRow = element("p", undefined, "overview-next");
-      nextRow.append(element("strong", "下一步："), document.createTextNode(nextStep));
-      digest.append(nextRow);
-    }
-    bar.append(digest);
-  }
   bar.hidden = false;
 }
 
@@ -1163,9 +1165,14 @@ for (const button of document.querySelectorAll("[data-intent]")) button.addEvent
     verify:guided ? "请比较新材料与上一轮观察，核对当前这一步的变化，说明依据并给一个下一步操作；缺少输出时，具体告诉我看哪里。" : "请沿用当前排查和实验目标，比较我补充的新材料与上一轮的改动，核对修改后的配置和实际测试输出；如果仍缺新输出，请明确指出需要补充什么。"}[button.dataset.intent];
   performInteraction(button.dataset.intent, text);
 });
-$("chat-new-reply").addEventListener("click", () => { $("conversation").scrollTop = $("conversation").scrollHeight; $("chat-new-reply").hidden = true; });
-$("conversation").addEventListener("scroll", () => {
-  const c = $("conversation"); if (c.scrollHeight - c.clientHeight - c.scrollTop < 80) $("chat-new-reply").hidden = true;
+$("chat-new-reply").addEventListener("click", showLatestReply);
+$("analysis-details").addEventListener("toggle", () => {
+  const toggle = $("overview-detail-toggle");
+  if (toggle) toggle.textContent = $("analysis-details").open ? "收起依据面板" : "目标与依据";
+});
+window.addEventListener("scroll", () => {
+  const newReply = $("chat-new-reply");
+  if (!newReply.hidden && !$("diagnosis-panel").hidden && nearConversationEnd()) newReply.hidden = true;
 }, {passive:true});
 $("new-diagnosis").addEventListener("click", () => {
   if (busy) return;

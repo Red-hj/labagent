@@ -1,6 +1,8 @@
 import {useEffect, useState, type ReactNode} from "react";
 
-const CLI_LINE_RE = /^\s*(?:<[A-Za-z0-9_.-]{1,24}>|\[[A-Za-z0-9_.-]{1,24}(?:-[^\]]+)?\]|[A-Za-z0-9_.-]{1,24}[>#]|[$#]\s+\S|(?:display|system-view|interface|ospf|area|network|ip\s+(?:address|route|pool)|ping|tracert|traceroute|undo|quit|return|save|shutdown|no\s+shutdown|router\s+ospf|show\s+|vtysh|configure\s+terminal|ip\s+link|ip\s+addr)\b)/i;
+const CLI_LINE_RE = /^\s*(?:<[A-Za-z0-9_.-]{1,24}>|\[[A-Za-z0-9_.-]{1,24}(?:-[^\]]+)?\]|[A-Za-z0-9_.-]{1,24}[>#]|[$#]\s+\S|(?:display|system-view|interface|ospf|area|network|ip\s+(?:address|route|pool|link|addr)|ipconfig|arp|nslookup|netstat|ping|tracert|traceroute|undo|quit|return|save|shutdown|no\s+shutdown|router\s+ospf|show\s+|vtysh|configure\s+terminal)\b)/i;
+const INLINE_EXEC_CMD_RE = /(?:执行|输入|运行)\s*((?:display|ipconfig|ping|tracert|traceroute|arp|show|ip\s+(?:route|addr|link)|vtysh)(?:\s+[/A-Za-z0-9_.:-]+){0,6})/i;
+const TECH_TOKEN_SOURCE = "(?:`[^`]+`|\\*\\*[^*]+\\*\\*|\\b(?:\\d{1,3}\\.){3}\\d{1,3}(?:\\/\\d{1,2})?\\b|\\b(?:GigabitEthernet|FastEthernet|Ethernet|Eth-Trunk|Loopback|Vlanif|Serial|Tunnel|GE|FE|eth|ens|wlan)\\d+(?:\\/\\d+){0,3}(?:\\.\\d+)?\\b)";
 
 export function CopyButton({text, label = "复制", copiedLabel = "已复制", className = "copy-btn"}:
   {text: string; label?: string; copiedLabel?: string; className?: string}) {
@@ -32,20 +34,24 @@ export function extractCliCommand(text: string): string | null {
   if (backtick) return backtick[1].trim();
   const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   const cli = lines.filter(line => CLI_LINE_RE.test(line));
-  return cli.length === 1 ? cli[0] : null;
+  if (cli.length === 1) return cli[0];
+  const inlineExec = text.match(INLINE_EXEC_CMD_RE);
+  return inlineExec ? inlineExec[1].trim() : null;
 }
 
 export function renderInline(text: string, keyPrefix: string): ReactNode[] {
   const nodes: ReactNode[] = [];
-  const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*)/g;
+  const tokenRe = new RegExp(TECH_TOKEN_SOURCE, "g");
   let last = 0, index = 0, match: RegExpExecArray | null;
   while ((match = tokenRe.exec(text)) !== null) {
     if (match.index > last) nodes.push(text.slice(last, match.index));
     const token = match[0];
     if (token.startsWith("`")) {
       nodes.push(<code key={`${keyPrefix}-c-${index++}`} className="inline-code">{token.slice(1, -1)}</code>);
-    } else {
+    } else if (token.startsWith("**")) {
       nodes.push(<strong key={`${keyPrefix}-b-${index++}`}>{token.slice(2, -2)}</strong>);
+    } else {
+      nodes.push(<span key={`${keyPrefix}-t-${index++}`} className="tech-token">{token}</span>);
     }
     last = tokenRe.lastIndex;
   }
@@ -145,9 +151,11 @@ function parseBlocks(source: string): Block[] {
   return blocks;
 }
 
-export function FormattedContent({text}: {text: string}) {
+export function FormattedContent({text, copyInlineCommand = false}: {text: string; copyInlineCommand?: boolean}) {
   const blocks = parseBlocks(text || "");
   if (!blocks.length) return <div className="chat-body">{text}</div>;
+  const inlineCommand = copyInlineCommand && !blocks.some(block => block.kind === "code" || block.kind === "cli")
+    ? extractCliCommand(text) : null;
   return <div className="chat-body formatted-body">
     {blocks.map((block, idx) => {
       if (block.kind === "code") {
@@ -179,5 +187,6 @@ export function FormattedContent({text}: {text: string}) {
       }
       return <p key={idx} className="formatted-paragraph">{renderInline(block.text, `p-${idx}`)}</p>;
     })}
+    {inlineCommand && <div><CopyButton text={inlineCommand} label="复制命令"/></div>}
   </div>;
 }
