@@ -11,7 +11,7 @@ from .parser import interface_id, parse_config
 from .connectivity import IP, parse_ping_records
 
 
-VRP_INTERFACE_BRIEF_ROW = re.compile(r"(\S+)\s+(" + IP.pattern + r")/(\d+)\s+(\*?down|up)\s+(?:down|up)\b.*", re.I)
+VRP_INTERFACE_BRIEF_ROW = re.compile(r"(\S+)\s+(" + IP.pattern + r")/(\d+)\s+(\*?down|up)\s+(down|up)\b.*", re.I)
 VRP_OSPF_AREA = re.compile(r"\s*Area:\s+(" + IP.pattern + r")(?:\s+.*)?", re.I)
 VRP_OSPF_INTERFACE_ROW = re.compile(r"\s*(" + IP.pattern + r")\s+\S+\s+\S+\s+\d+\s+\d+(?:\s+.*)?")
 

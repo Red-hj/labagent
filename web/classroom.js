@@ -87,29 +87,144 @@ function setTaskBadge(label) {
   setHidden("active-task-badge", !label);
 }
 
-function renderTopology(container, record, checks) {
-  const nodes = element("div", null, "node-row");
-  const edges = element("div", null, "edge-row");
-  const topology = record.snapshot?.topology;
-  const fallback = [...new Set(record.assignment.goals.map((goal) => goal.device))]
-    .map((id) => ({ id, interfaces: [] }));
-  const devices = new Map(fallback.map((device) => [device.id.toLowerCase(), device]));
-  for (const device of topology?.nodes || []) devices.set(device.id.toLowerCase(), device);
-  for (const device of devices.values()) {
-    const card = element("div", null, "node");
-    card.append(element("strong", device.id));
-    const items = checks.filter((check) => check.device.toLowerCase() === device.id.toLowerCase());
-    const readable = record.snapshot?.devices?.[device.id];
-    if (readable === false) card.append(element("small", "设备读取失败"));
-    if (readable === false || items.some((item) => item.status === "failed")) card.dataset.state = "failed";
-    else if (items.length && items.every((item) => item.status === "passed")) card.dataset.state = "passed";
-    for (const port of device.interfaces.slice(0, 4)) card.append(element("small", `${port.name} · ${port.address}/${port.prefix}`));
-    nodes.append(card);
+function graphElement(tag, attributes, text) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  if (text) node.textContent = text;
+  return node;
+}
+
+function renderTopology(container, record, checks, focusGoal) {
+  const snapshot = record.snapshot;
+  const topology = snapshot?.topology || record.assignment.topology_preview || {};
+  const links = topology.edges || [];
+  const devices = new Map(record.assignment.goals.map(({ device }) => [device.toLowerCase(), { id: device, interfaces: [] }]));
+  for (const device of topology.nodes || []) devices.set(device.id.toLowerCase(), device);
+  const nodes = [...devices.values()];
+  if (!nodes.length) {
+    container.replaceChildren(element("p", "等待实验设备。", "empty-state"));
+    return;
   }
-  for (const edge of topology?.edges || []) edges.append(element("span", `${edge.source} ↔ ${edge.target}`, "edge"));
-  if (!edges.childElementCount && record.assignment.topology) edges.append(element("span", record.assignment.topology, "edge"));
-  container.replaceChildren(nodes);
-  if (edges.childElementCount) container.append(edges);
+
+  const neighbors = new Map(nodes.map(({ id }) => [id, []]));
+  for (const { source, target } of links) {
+    neighbors.get(source)?.push(target);
+    neighbors.get(target)?.push(source);
+  }
+  const columns = new Map();
+  const level = new Map();
+  const root = [...nodes].sort((a, b) => neighbors.get(b.id).length - neighbors.get(a.id).length)[0];
+  let column = 0;
+  for (const { id } of [root, ...nodes]) {
+    if (level.has(id)) continue;
+    level.set(id, column);
+    const queue = [id];
+    for (const node of queue) {
+      const index = level.get(node);
+      if (!columns.has(index)) columns.set(index, []);
+      columns.get(index).push(node);
+      for (const next of neighbors.get(node) || []) {
+        if (level.has(next) || !neighbors.has(next)) continue;
+        level.set(next, index + 1);
+        queue.push(next);
+      }
+      column = Math.max(column, index + 1);
+    }
+  }
+  const width = Math.max(340, columns.size * 190);
+  const height = Math.max(118, Math.max(...[...columns.values()].map(group => group.length)) * 86 + 16);
+  const positions = new Map();
+  for (const [index, group] of columns) {
+    group.forEach((id, row) => positions.set(id, {
+      x: (index + 0.5) * width / columns.size,
+      y: (row + 0.5) * height / group.length,
+    }));
+  }
+  const svg = graphElement("svg", { viewBox: `0 0 ${width} ${height}`, role: "group", "aria-label": "设备与连线，选择设备查看状态" });
+  svg.style.minWidth = width + "px";
+  for (const { source, target, kind, label } of links) {
+    const a = positions.get(source), b = positions.get(target);
+    if (!a || !b) continue;
+    const line = graphElement("line", { x1: a.x, y1: a.y, x2: b.x, y2: b.y, "data-kind": kind });
+    line.append(graphElement("title", {}, [source + " ↔ " + target, kind === "subnet" ? "同网段推断 " + label : "任务拓扑连线"].join(" · ")));
+    svg.append(line);
+  }
+
+  const details = element("div", null, "classroom-map-detail");
+  let selection;
+  const markers = new Map();
+  function showDevice(device) {
+    selection?.setAttribute("aria-pressed", "false");
+    selection = markers.get(device.id);
+    selection?.setAttribute("aria-pressed", "true");
+    const ids = neighbors.get(device.id);
+    const ports = [...new Map(device.interfaces.map(port => [port.address + "/" + port.prefix, port])).values()];
+    const goals = checks.filter(check => check.device.toLowerCase() === device.id.toLowerCase());
+    details.replaceChildren(element("strong", device.id), element("p", ids.length ? "连接 " + ids.join("、") : "拓扑中暂无已知连线"));
+    if (ports.length) {
+      const list = element("ul", null, "map-ports");
+      for (const port of ports) {
+        list.append(element("li", [port.name, port.address + "/" + port.prefix,
+          port.physical ? port.physical + "/" + port.protocol : ""].filter(Boolean).join(" · ")));
+      }
+      details.append(list);
+    }
+    for (const goal of goals) {
+      const row = element("div", null, "map-goal");
+      const title = statusText[goal.status] + " · " + goal.title;
+      if (focusGoal && goal.status !== "passed") {
+        const button = element("button", title, "map-goal-action");
+        button.type = "button";
+        button.addEventListener("click", () => focusGoal(goal));
+        row.append(button);
+      } else {
+        row.append(element("strong", title));
+      }
+      if (goal.detail) row.append(element("p", goal.detail));
+      details.append(row);
+    }
+  }
+
+  for (const device of nodes) {
+    const { id, interfaces } = device;
+    const { x, y } = positions.get(id);
+    const observed = Object.entries(snapshot?.devices || {}).find(([name]) => name.toLowerCase() === id.toLowerCase())?.[1];
+    const results = checks.filter(check => check.device.toLowerCase() === id.toLowerCase());
+    const failed = results.some(check => check.status === "failed");
+    const passed = results.length && results.every(check => check.status === "passed");
+    const hub = /^(?:CLOUD|HUB|SW|LSW)\d+$/i.test(id) && observed == null;
+    const port = interfaces.find(item => item.physical && !/^loopback/i.test(item.name)) || interfaces[0];
+    const state = observed === false ? "无设备回显" : failed ? "有验收异常" :
+      passed ? `${results.length} 项通过` : observed ? "已读 · 待验收" : hub ? "拓扑转接节点" : "未采集";
+    const label = id.length > 13 ? id.slice(0, 12) + "…" : id;
+    const group = graphElement("g", { role: "button", tabindex: 0, "aria-label": id + " · " + state,
+      "aria-pressed": "false", "data-state": observed === false ? "missing" : failed ? "failed" : passed ? "passed" : "waiting" });
+    group.append(graphElement("rect", { x: x - 72, y: y - 34, width: 144, height: 68, rx: 10 }),
+      graphElement("text", { x, y: y - 11, "text-anchor": "middle", class: "graph-label" }, label),
+      graphElement("text", { x, y: y + 7, "text-anchor": "middle" }, state));
+    if (port) group.append(graphElement("text", { x, y: y + 23, "text-anchor": "middle", class: "graph-address" }, port.address + "/" + port.prefix));
+    group.addEventListener("click", () => {
+      container.dataset.device = id;
+      showDevice(device);
+    });
+    group.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        container.dataset.device = id;
+        showDevice(device);
+      }
+    });
+    svg.append(group);
+    markers.set(id, group);
+  }
+
+  const selected = container.dataset.device || checks.find(check => check.status === "failed")?.device;
+  showDevice(devices.get(selected?.toLowerCase()) || nodes[0]);
+  const graph = element("div", null, "classroom-graph");
+  graph.append(svg);
+  const legend = links.some(link => link.kind === "subnet") ? "虚线为同网段推断。点设备查看接口和验收。" :
+    links.length ? "点设备查看接口、连线和验收。" : "等待连线材料。点设备查看接口和验收。";
+  container.replaceChildren(graph, element("p", legend, "graph-legend"), details);
 }
 
 function renderEvidence(container, snapshot, goal, previous = container) {
@@ -142,6 +257,24 @@ function timelineLine(event) {
   return [event.time_label, event.device, event.view_label, event.command, status].join(" · ");
 }
 
+function monitoringLine(event, assignment) {
+  const goal = assignment.goals.find(item => item.id === event.goal);
+  const goals = (event.goals || []).join("、");
+  const devices = (event.devices || []).join("、");
+  const labels = {
+    watch_started: "开启实时监测",
+    watch_stopped: "暂停实时监测",
+    sample: `首次采样 · ${event.passed}/${event.total} 项通过`,
+    retest: `自动复测 · ${event.passed}/${event.total} 项通过 · ${goals}`,
+    configuration: `配置快照发生变化 · ${devices}`,
+    devices: `设备回显可用性发生变化 · ${devices}`,
+    hint: `查看 Lv${event.level} 提示 · ${event.title || goal?.title || ""}`,
+    manual_check: `通过 MCP 手动核对 · ${goal?.title || ""}`,
+    history: `补充终端记录 · ${event.count} 条命令`,
+  };
+  return [localTime(event.at), labels[event.kind]].filter(Boolean).join(" · ");
+}
+
 async function fetchHint(level) {
   const goal = currentGoal;
   if (!goal) return;
@@ -154,10 +287,11 @@ async function fetchHint(level) {
   }
   if (request !== hintRequest || currentGoal?.id !== goal.id) return;
   hintLevel = result.level;
+  el("step-finding").textContent = result.finding;
   el("step-text").textContent = result.text;
   el("step-command").textContent = `${result.device} · ${result.command}`;
+  setHidden("step-command-box", level === 1);
   setHidden("step-check", false);
-  setHidden("unlock-form", true);
   for (const button of el("levels").querySelectorAll("button")) button.setAttribute("aria-pressed", String(Number(button.dataset.level) === hintLevel));
 }
 
@@ -170,6 +304,8 @@ function reportLines(record, name) {
     lines.push("", `### ${check.title} · ${statusText[check.status]}`, check.detail);
     for (const ref of check.evidence) lines.push("- " + evidenceLine(record.snapshot, ref));
   }
+  if (record.timeline?.length) lines.push("", "## 实验监测过程",
+    ...record.timeline.map(event => "- " + monitoringLine(event, record.assignment)));
   if (record.history) lines.push("", "## 终端操作记录", `命令 ${record.history.event_count} 项，未恢复报错 ${record.history.unresolved_error_count} 项。`,
     ...record.history.events.map((event) => "- " + timelineLine(event)));
   return lines.join("\n");
@@ -185,10 +321,13 @@ function download(name, content, type) {
 }
 
 function renderCaptureStatus(record) {
-  const timestamp = record.snapshot?.updated_at;
+  const timestamp = record.last_read_at || (record.snapshot?.captures?.length ? record.snapshot.updated_at : null);
+  const started = [...(record.timeline || [])].reverse().find(event => event.kind === "watch_started");
+  const waiting = record.active && started && (!record.last_sample_at || record.last_sample_at < started.at);
   const devices = Object.values(record.snapshot?.devices || {});
   el("connection-dot").dataset.state = record.connection;
-  el("capture-time").textContent = timestamp ? `近期采集 ${localTime(timestamp)}` : "等待设备采集";
+  const last = timestamp ? `最近读到设备 ${localTime(timestamp)}` : "等待设备采集";
+  el("capture-time").textContent = waiting ? "等待读取本轮设备" : last;
   el("mcp-devices-summary").textContent = devices.length
     ? `最近采集 ${devices.filter(Boolean).length}/${devices.length} 台设备可读`
     : "等待读取设备控制台";
@@ -205,8 +344,9 @@ function renderGoalFocus(goal) {
   if (goal && !changed) return;
   hintRequest++;
   el("step-title").textContent = goal ? goal.title : "实验目标全部达成";
+  el("step-finding").textContent = "";
   el("step-text").textContent = goal ? "" : "可以下载本轮实验报告。";
-  for (const id of ["step-check", "check-output", "unlock-form"]) setHidden(id, true);
+  for (const id of ["step-check", "check-output"]) setHidden(id, true);
   setHidden("levels", !goal);
   if (!goal) return;
   for (const button of el("levels").querySelectorAll("button")) {
@@ -245,7 +385,7 @@ function renderStudent(record) {
   el("progress-count").textContent = `${grade.passed}/${grade.total} 已达成`;
   if (prior?.snapshot?.updated_at === record.snapshot?.updated_at && prior?.assignment.title === record.assignment.title) return;
   const checks = record.snapshot?.checks || record.assignment.goals.map((goal) => ({ ...goal, status: "needs_evidence" }));
-  renderTopology(el("topology"), record, checks);
+  renderTopology(el("topology"), record, checks, renderGoalFocus);
   el("goals").replaceChildren(...checks.map((item) => {
     const row = element("li");
     const state = element("span", statusText[item.status], "state");
@@ -291,7 +431,7 @@ function switchStudentTask(nextCode) {
   el("student-task-chip").textContent = nextCode === "practice" ? "自主练习" : `任务 ${nextCode}`;
   el("lab-title").textContent = "正在加载实验";
   el("step-title").textContent = "等待实验目标";
-  for (const id of ["lab-description", "step-text", "student-grade"]) {
+  for (const id of ["lab-description", "step-finding", "step-text", "student-grade"]) {
     el(id).textContent = "";
   }
   el("connection").textContent = "正在检查实验电脑连接…";
@@ -299,7 +439,8 @@ function switchStudentTask(nextCode) {
   renderCaptureStatus({ connection: "offline" });
   el("progress").value = 0;
   for (const id of ["topology", "goals", "evidence"]) el(id).replaceChildren();
-  for (const id of ["levels", "step-check", "check-output", "unlock-form"]) setHidden(id, true);
+  delete el("topology").dataset.device;
+  for (const id of ["levels", "step-check", "check-output"]) setHidden(id, true);
   for (const id of ["watch-button", "run-check", "student-report"]) el(id).disabled = true;
 }
 
@@ -325,19 +466,12 @@ function goalEditor(values = {}) {
     field.append(input);
     grid.append(field);
   }
-  const solution = element("label", "Lv3 参考解答（可选）", "solution");
-  const input = element("textarea");
-  input.name = "solution";
-  input.rows = 2;
-  input.maxLength = 1500;
-  input.value = values.solution || "";
-  solution.append(input);
   const remove = element("button", "删除目标");
   remove.type = "button";
   remove.addEventListener("click", () => {
     if (el("goal-editor").childElementCount > 1) fieldset.remove();
   });
-  fieldset.append(grid, solution, remove);
+  fieldset.append(grid, remove);
   return fieldset;
 }
 
@@ -440,7 +574,6 @@ async function refreshMonitor() {
       }
     }));
     name.append(open);
-    const lastSeen = student.last_seen_seconds;
     const available = Object.values(student.devices || {});
     const deviceStatus = available.length && student.active && student.connection === "online"
       ? `${available.filter(Boolean).length}/${available.length} 台设备可读` : "";
@@ -448,7 +581,8 @@ async function refreshMonitor() {
     status.dataset.state = student.connection;
     const connection = element("td");
     connection.append(status);
-    const meta = [lastSeen == null ? "" : `${lastSeen} 秒前`, deviceStatus].filter(Boolean).join(" · ");
+    const lastRead = student.last_read_at ? `最近采集 ${localTime(student.last_read_at)}` : "";
+    const meta = [lastRead, deviceStatus].filter(Boolean).join(" · ");
     if (meta) connection.append(element("small", meta, "roster-meta"));
     const progress = element("td");
     progress.append(element("span", `${student.grade.passed}/${student.grade.total}`, "progress-pill"));
@@ -483,11 +617,14 @@ async function refreshDetail() {
   const record = { ...data.students[0], assignment: data.assignment };
   const changedStudent = detail?.id !== record.id;
   const changed = changedStudent || detail?.snapshot?.updated_at !== record.snapshot?.updated_at ||
-    JSON.stringify(detail?.history) !== JSON.stringify(record.history);
+    JSON.stringify(detail?.history) !== JSON.stringify(record.history) ||
+    JSON.stringify(detail?.timeline) !== JSON.stringify(record.timeline);
   detail = record;
   el("detail-heading").textContent = `${record.name} · 实验详情`;
   if (changed) {
     const topology = element("div", null, "topology");
+    const previousTopology = changedStudent ? null : el("detail-evidence").querySelector(".topology");
+    if (previousTopology?.dataset.device) topology.dataset.device = previousTopology.dataset.device;
     renderTopology(topology, record, record.snapshot?.checks || []);
     const evidence = element("div", null, "evidence-stack");
     const previousEvidence = changedStudent ? null : el("detail-evidence").querySelector(".evidence-stack");
@@ -498,7 +635,12 @@ async function refreshDetail() {
     timeline.append(record.history
       ? element("pre", record.history.events.map(timelineLine).join("\n"))
       : element("p", "等待学生提交终端操作记录。"));
-    el("detail-evidence").replaceChildren(topology, evidence, timeline);
+    const process = element("section", null, "classroom-process");
+    process.append(element("h3", "实验过程"));
+    const events = element("ol");
+    for (const event of record.timeline || []) events.append(element("li", monitoringLine(event, record.assignment)));
+    process.append(record.timeline?.length ? events : element("p", "等待学生开启实验监测。"));
+    el("detail-evidence").replaceChildren(topology, process, evidence, timeline);
   }
   const grade = record.grade;
   el("detail-score-hint").textContent = grade.score == null ? "等待设备验收后计算自动分。" :
@@ -523,12 +665,14 @@ if (isTeacherPage) {
   el("add-goal").addEventListener("click", () => {
     if (el("goal-editor").childElementCount < 8) el("goal-editor").append(goalEditor());
   });
-  el("load-example").addEventListener("click", run(async () => {
-    const template = await api("/api/classroom/template");
+  const loadTemplate = (query = "") => run(async () => {
+    const template = await api("/api/classroom/template" + query);
     const form = el("assignment-form");
     for (const key of ["title", "description", "topology", "hint_limit"]) form.elements[key].value = template[key];
     el("goal-editor").replaceChildren(...template.goals.map(goalEditor));
-  }));
+  });
+  el("load-example").addEventListener("click", loadTemplate());
+  el("load-ensp-example").addEventListener("click", loadTemplate("?preset=ensp-single-area"));
   el("assignment-form").addEventListener("submit", run(async (event) => {
     const input = Object.fromEntries(new FormData(event.currentTarget));
     const goals = [...el("goal-editor").children].map((group) =>
@@ -599,18 +743,7 @@ if (isTeacherPage) {
   }));
   el("levels").addEventListener("click", run(async ({ target }) => {
     if (!target.matches("[data-level]")) return;
-    const level = Number(target.dataset.level);
-    try { await fetchHint(level); }
-    catch (error) {
-      if (level === 3 && error.status === 403) setHidden("unlock-form", false);
-      else throw error;
-    }
-  }));
-  el("unlock-form").addEventListener("submit", run(async () => {
-    const request = hintRequest;
-    await api("/api/learning/unlock", { code: el("unlock-code").value });
-    el("unlock-code").value = "";
-    if (request === hintRequest) await fetchHint(3);
+    await fetchHint(Number(target.dataset.level));
   }));
   el("run-check").addEventListener("click", run(async ({ currentTarget }) => {
     if (!currentGoal) return;
