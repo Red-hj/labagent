@@ -13,7 +13,8 @@ from .connectivity import IP, parse_ping_records
 from .runtime_parser import (FRR_NEIGHBOR_COMMAND, FRR_NEIGHBOR_HEADER, FRR_ROUTE_LEGEND, LINUX_ROUTE_COMMAND, LINUX_ROUTE_ROW,
                              FRR_NEIGHBOR_COMMANDS, FRR_NEIGHBOR_JSON_COMMAND, OSPF_NEIGHBOR_STATES,
                              parse_frr_neighbors, parse_frr_routes, parse_linux_routes, parse_neighbors,
-                             parse_routes, select_route_records, zero_vrp_peer_lines)
+                             parse_routes, select_route_records, VRP_INTERFACE_BRIEF_ROW, vrp_ospf_interface_areas,
+                             zero_vrp_peer_lines)
 from .operation_history import TIME, prompt_info
 from .parser import area_id, interface_id, ospf_bindings, parse_config
 
@@ -311,7 +312,8 @@ def check_goals(criteria, sources, *, include_history=False, previous_materials=
         elif goal["kind"] == "route_protocol":
             status, detail, evidence = _route(goal, runtime)
         elif goal["kind"] == "ospf_interface_area":
-            status, detail, evidence = _ospf_interface_area(goal, matching)
+            current = [block for block in runtime if block["device"].casefold() == goal["device"].casefold()]
+            status, detail, evidence = _ospf_interface_area(goal, matching, current)
         elif goal["kind"] == "ospf_neighbor":
             current = [block for block in runtime if block["device"].casefold() == goal["device"].casefold()]
             status, detail, evidence = _ospf_neighbor(goal, current)
@@ -704,14 +706,42 @@ def _config(goal, blocks):
     return ("passed" if passed else "failed"), f"{goal['device']}当前配置{'包含' if present else '没有'}命令“{goal['target']}”。", evidence
 
 
-def _ospf_interface_area(goal, blocks):
+def _vrp_operational_area(interface, blocks):
+    latest = {" ".join(block["command"].casefold().split()): block for block in blocks}
+    brief = latest.get("display ip interface brief")
+    ospf = latest.get("display ospf interface")
+    if not brief or not ospf:
+        return None
+    addresses = [(interface_id(row[1]), row[2], number) for number, line in enumerate(brief["lines"], 1)
+                 if (row := VRP_INTERFACE_BRIEF_ROW.fullmatch(line.strip()))]
+    target_rows = [(address, number) for name, address, number in addresses if name == interface]
+    if len(target_rows) != 1:
+        return None
+    address, brief_line = target_rows[0]
+    if any(other == address and name != interface for name, other, _ in addresses):
+        return None
+    matches = [(area, header, number) for ip, area, header, number in vrp_ospf_interface_areas(ospf["lines"]) if ip == address]
+    if len(matches) != 1:
+        return None
+    area, header, number = matches[0]
+    try:
+        return area_id(area), [citation(brief, brief_line), citation(ospf, header), citation(ospf, number)]
+    except ValueError:
+        return None
+
+
+def _ospf_interface_area(goal, blocks, runtime):
     device, target, expected = goal["device"], goal["target"], area_id(goal["expected"].strip())
+    wanted = interface_id(target)
+    observed = _vrp_operational_area(wanted, runtime)
+    if observed:
+        actual, refs = observed
+        return ("passed" if actual == expected else "failed"), f"{device} 的 {target} 为 OSPF Area {actual}，实验要求 Area {expected}。", refs
     candidates = [block for block in blocks if is_config_block(block)]
     pending = "needs_evidence", f"补充 {device} 的 {target} 接口配置及 OSPF 区域设置。", []
     if not candidates:
         return pending
     block = candidates[-1]
-    wanted = interface_id(target)
     interface_line, matched, in_interface = None, [], False
     for number, raw in enumerate(block["lines"], 1):
         line = raw.strip()

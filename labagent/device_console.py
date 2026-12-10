@@ -211,15 +211,18 @@ def _read_console(device, command, *, timeout, target, lab_devices):
             if target and actual and actual != target:
                 raise ConsoleError(f"配置为 {target} 的端口实际显示 {actual}，请核对设备与控制台端口。")
             connection.sendall(command.encode("ascii") + b"\r\n")
-            text, final = _read_prompt(connection, stream, deadline, prompt=prompt)
+            # eNSP can send leftover prompts from an earlier console session before the reply.
+            echo = {"", prompt, command, prompt + command}
+            body = ""
+            while not body:
+                text, final = _read_prompt(connection, stream, deadline, prompt=prompt)
+                lines = MORE.sub("", text[:final.start()]).splitlines()
+                for index, line in enumerate(lines):
+                    if line.strip() not in echo:
+                        body = "\n".join(lines[index:]).strip()
+                        break
     except OSError:
         raise ConsoleError("无法读取控制台，请检查设备是否启动，以及控制台地址和端口是否正确。") from None
-    body = MORE.sub("", text[:final.start()]).strip()
-    lines = body.splitlines()
-    if lines and lines[0].strip() in {command, prompt + command}:
-        body = "\n".join(lines[1:]).strip()
-    if not body:
-        raise ConsoleError("设备没有返回命令输出，请在控制台核对这个检查命令。")
     if re.search(r"(?:^|\n)\s*(?:Error:|%\s*(?:Invalid|Unknown|Unrecognized))", body, re.IGNORECASE):
         raise ConsoleError("设备拒绝了这条检查命令，请确认当前设备型号和命令是否适用。")
     return body

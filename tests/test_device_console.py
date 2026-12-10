@@ -113,6 +113,16 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(self.read(transcript), OUTPUT)
         self.assertEqual(transcript.sent, [b"\r\n", COMMAND.encode() + b"\r\n"])
 
+    def test_stale_prompt_and_command_echo_do_not_end_a_live_reply(self):
+        request = COMMAND.encode() + b"\r\n"
+        transcript = TranscriptSocket(replies={request: [
+            b"\r\n<R1>\r\n<R1>",
+            b"\r\n<R1>" + COMMAND.encode() + b"\r\n<R1>",
+            b"\r\n" + OUTPUT.encode() + b"\r\n<R1>",
+        ]})
+        self.assertEqual(self.read(transcript), OUTPUT)
+        self.assertEqual(transcript.sent, [request])
+
     def test_login_prompt_never_receives_a_device_command(self):
         transcript = TranscriptSocket([b"Username: "])
         with self.assertRaisesRegex(ConsoleError, "登录"):

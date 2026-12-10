@@ -16,6 +16,7 @@ from .personal import SignInError
 PRACTICE = "practice"
 CONFIG = "display current-configuration"
 INTERFACES = "display ip interface brief"
+OSPF_INTERFACES = "display ospf interface"
 PEERS = "display ospf peer"
 ROUTES = "display ip routing-table"
 PING_PREFIX = "ping -c 5 "
@@ -63,6 +64,11 @@ def watch_plan(assignment, tools, devices):
     goals = assignment["goals"]
     targets = [(goal["device"].casefold(), goal_command(goal)) for goal in goals]
     required = set(targets)
+    for device in dict.fromkeys(goal["device"].casefold() for goal in goals if goal["kind"] == "ospf_interface_area"):
+        check = (device, OSPF_INTERFACES)
+        if (device, INTERFACES) in available:
+            targets.append(check)
+            required.add(check)
     for device, _ in list(dict.fromkeys(targets)):
         targets.extend((device, command) for command in (INTERFACES, PEERS))
     checks = [available[key] for key in dict.fromkeys(targets) if key in available]

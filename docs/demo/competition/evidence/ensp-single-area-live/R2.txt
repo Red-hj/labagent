@@ -1,0 +1,101 @@
+<R2>display ip interface brief
+*down: administratively down
+^down: standby
+(l): loopback
+(s): spoofing
+The number of interface that is UP in Physical is 3
+The number of interface that is DOWN in Physical is 1
+The number of interface that is UP in Protocol is 3
+The number of interface that is DOWN in Protocol is 1
+
+Interface                         IP Address/Mask      Physical   Protocol
+GigabitEthernet0/0/0              10.0.123.2/24        up         up
+GigabitEthernet0/0/1              unassigned           down       down
+LoopBack0                         10.0.2.2/24          up         up(s)
+NULL0                             unassigned           up         up(s)
+
+<R2>display ospf interface
+
+	 OSPF Process 1 with Router ID 10.0.2.2
+		 Interfaces
+
+ Area: 0.0.0.0          (MPLS TE not enabled)
+ IP Address      Type         State    Cost    Pri   DR              BDR
+ 10.0.123.2      Broadcast    BDR      1       1     10.0.123.3      10.0.123.2
+ 10.0.2.2        Broadcast    DR       0       1     10.0.2.2        0.0.0.0
+
+<R2>display ospf peer
+
+	 OSPF Process 1 with Router ID 10.0.2.2
+		 Neighbors
+
+ Area 0.0.0.0 interface 10.0.123.2(GigabitEthernet0/0/0)'s neighbors
+ Router ID: 10.0.1.1         Address: 10.0.123.1
+   State: Full  Mode:Nbr is  Slave  Priority: 1
+   DR: 10.0.123.3  BDR: 10.0.123.2  MTU: 0
+   Dead timer due in 36  sec
+   Retrans timer interval: 5
+   Neighbor is up for 00:01:43
+   Authentication Sequence: [ 0 ]
+
+ Router ID: 10.0.3.3         Address: 10.0.123.3
+   State: Full  Mode:Nbr is  Master  Priority: 1
+   DR: 10.0.123.3  BDR: 10.0.123.2  MTU: 0
+   Dead timer due in 37  sec
+   Retrans timer interval: 5
+   Neighbor is up for 00:01:38
+   Authentication Sequence: [ 0 ]
+
+<R2>display ip routing-table
+Route Flags: R - relay, D - download to fib
+------------------------------------------------------------------------------
+Routing Tables: Public
+         Destinations : 12       Routes : 12
+
+Destination/Mask    Proto   Pre  Cost      Flags NextHop         Interface
+
+       10.0.1.1/32  OSPF    10   1           D   10.0.123.1      GigabitEthernet0/0/0
+       10.0.2.0/24  Direct  0    0           D   10.0.2.2        LoopBack0
+       10.0.2.2/32  Direct  0    0           D   127.0.0.1       LoopBack0
+     10.0.2.255/32  Direct  0    0           D   127.0.0.1       LoopBack0
+       10.0.3.3/32  OSPF    10   1           D   10.0.123.3      GigabitEthernet0/0/0
+     10.0.123.0/24  Direct  0    0           D   10.0.123.2      GigabitEthernet0/0/0
+     10.0.123.2/32  Direct  0    0           D   127.0.0.1       GigabitEthernet0/0/0
+   10.0.123.255/32  Direct  0    0           D   127.0.0.1       GigabitEthernet0/0/0
+      127.0.0.0/8   Direct  0    0           D   127.0.0.1       InLoopBack0
+      127.0.0.1/32  Direct  0    0           D   127.0.0.1       InLoopBack0
+127.255.255.255/32  Direct  0    0           D   127.0.0.1       InLoopBack0
+255.255.255.255/32  Direct  0    0           D   127.0.0.1       InLoopBack0
+
+<R2>display version
+Huawei Versatile Routing Platform Software
+VRP (R) software, Version 5.130 (AR1200 V200R003C00)
+Copyright (C) 2011-2012 HUAWEI TECH CO., LTD
+Huawei AR1220 Router uptime is 0 week, 0 day, 0 hour, 2 minutes
+BKP 0 version information:
+1. PCB      Version  : AR01BAK1A VER.NC
+2. If Supporting PoE : No
+3. Board    Type     : AR1220
+4. MPU Slot Quantity : 1
+5. LPU Slot Quantity : 2
+
+MPU 0(Master) : uptime is 0 week, 0 day, 0 hour, 2 minutes
+MPU version information :
+1. PCB      Version  : AR01SRU1A VER.A
+2. MAB      Version  : 0
+3. Board    Type     : AR1220
+4. BootROM  Version  : 0
+
+<R2>ping -c 5 10.0.1.1
+PING 10.0.1.1: 56  data bytes, press CTRL_C to break
+    Reply from 10.0.1.1: bytes=56 Sequence=1 ttl=255 time=20 ms
+    Reply from 10.0.1.1: bytes=56 Sequence=2 ttl=255 time=30 ms
+    Reply from 10.0.1.1: bytes=56 Sequence=3 ttl=255 time=20 ms
+    Reply from 10.0.1.1: bytes=56 Sequence=4 ttl=255 time=20 ms
+    Reply from 10.0.1.1: bytes=56 Sequence=5 ttl=255 time=20 ms
+
+  --- 10.0.1.1 ping statistics ---
+    5 packet(s) transmitted
+    5 packet(s) received
+    0.00% packet loss
+    round-trip min/avg/max = 20/22/30 ms

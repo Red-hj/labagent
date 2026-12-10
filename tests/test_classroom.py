@@ -15,7 +15,8 @@ from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
 from unittest.mock import Mock, patch
 
-from labagent.classroom import Classroom, CONFIG, DEFAULT, DEFAULT_ASSIGNMENT, INTERFACES, PEERS, PRACTICE, ROUTES, assess, history_credit
+from labagent.classroom import (Classroom, CONFIG, DEFAULT, DEFAULT_ASSIGNMENT, INTERFACES,
+                               OSPF_INTERFACES, PEERS, PRACTICE, ROUTES, assess, history_credit)
 from labagent.device_console import ConsoleError, probe_connectivity
 from labagent.mcp_client import LabMCPTools
 from labagent.operation_history import inspect_history
@@ -76,13 +77,32 @@ def console_outputs(area, protocol, received):
                f"Destination/Mask Proto Pre Cost Flags NextHop Interface\n10.2.2.2/32 {protocol} 10 2 D 10.12.0.2 GigabitEthernet0/0/0",
                PING: f"PING 10.2.2.2: 56 data bytes\nReply time=2 ms\n5 packet(s) transmitted\n{received} packet(s) received",
                INTERFACES: "GigabitEthernet0/0/0 10.12.0.1/24 up up"},
-        "R2": {PEERS: peer, INTERFACES: "GigabitEthernet0/0/0 10.12.0.2/24 up up",
+        "R2": {PEERS: peer, INTERFACES: "GE0/0/0 10.12.0.2/24 up up",
+               OSPF_INTERFACES: "OSPF Process 1 with Router ID 2.2.2.2\n Interfaces\n"
+               f" Area: 0.0.0.{area}   (MPLS TE not enabled)\n"
+               " IP Address     Type      State  Cost  Pri  DR         BDR\n"
+               " 10.12.0.2     Broadcast BDR    1     1    10.12.0.1 10.12.0.2",
                CONFIG: f"#\nsysname R2\n#\ninterface GigabitEthernet0/0/0\n ip address 10.12.0.2 255.255.255.0\n"
                f" ospf enable 1 area {area}\n#\nlocal-user test password cipher test-fixture\nreturn"},
     }
 
 
 class ClassroomTests(unittest.TestCase):
+    def test_classroom_area_uses_vrp_interface_address_and_original_quotes(self):
+        commands = (INTERFACES, OSPF_INTERFACES)
+        checks = [{"device": "R2", "arguments": {"command": command}} for command in commands]
+        for area, status in ((0, "passed"), (1, "failed")):
+            with self.subTest(area=area):
+                console = console_outputs(area, "OSPF", 5)["R2"]
+                outputs = [console[command] for command in commands]
+                result = assess(DEFAULT_ASSIGNMENT, checks, outputs)["checks"][0]
+                self.assertEqual(result["status"], status)
+                self.assertEqual([ref["quote"] for ref in result["evidence"]],
+                                 [outputs[0], outputs[1].splitlines()[2], outputs[1].splitlines()[4]])
+                outputs[0] = outputs[0].replace("GE0/0/0", "GE0/0/1")
+                result = assess(DEFAULT_ASSIGNMENT, checks, outputs)["checks"][0]
+                self.assertEqual(result["status"], "needs_evidence")
+
     def test_classroom_reachability_requires_the_requested_five_packets(self):
         checks = [{"device": "R1", "arguments": {"command": PING}}]
         full = console_outputs(0, "OSPF", 5)["R1"][PING]
