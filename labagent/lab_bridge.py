@@ -175,7 +175,7 @@ class LabBridge:
         job, watch = self._poll(token, 0 if sampling is True else 8, watch_id)
         return {"job": job, "watch": watch}
 
-    def set_watch(self, owner, scope, build_plan=None):
+    def set_watch(self, owner, scope, build_plan=None, *, on_change=None):
         with self.condition:
             status = self.status(owner)
             if not status:
@@ -185,6 +185,8 @@ class LabBridge:
             bridge = self.connections[status["id"]]
             if build_plan is None:
                 if (bridge.get("watch") or {}).get("scope") == scope:
+                    if on_change:
+                        on_change()
                     bridge.pop("watch", None)
                     self.condition.notify_all()
                 return
@@ -196,6 +198,8 @@ class LabBridge:
             current = bridge.get("watch")
             if current and current["scope"] == scope and current["checks"] == checks:
                 return
+            if on_change:
+                on_change()
             bridge["watch"] = {"id": secrets.token_hex(16), "scope": scope, "checks": checks}
             self.condition.notify_all()
 

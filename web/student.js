@@ -209,6 +209,7 @@ function renderMaterials() {
       const output = outputs.find(item => item.name === name);
       if (output) commandOutputs[output.index] = null;
       else materials.delete(name);
+      window.LabWorkspace.removeTopologyImage(name);
       for (const collection of [recordings, screenshots]) for (const [id, media] of collection) if (media.material_name === name) collection.delete(id);
       renderRecordingChoices(); renderMaterials(); materialChanged(); previewOperations();
     },
@@ -347,12 +348,15 @@ async function addFiles(files) {
     for (const file of files) {
       try {
       if (/\.(png|jpe?g|webp|mp4|webm|mov|mkv)$/i.test(file.name)) { await uploadRecording(file); continue; }
-      if (!/\.(txt|cfg|conf|log|md|json)$/i.test(file.name)) throw new Error(file.name + "：请选择截图、文本文件或录屏。");
+      if (!/\.(topo|txt|cfg|conf|log|md|json)$/i.test(file.name)) throw new Error("请选择 eNSP 拓扑、截图、文本文件或录屏。");
       if (file.size > 200000) throw new Error(file.name + " 较大，请保留与本次问题有关的部分后上传（单份200 KB以内）。");
       const bytes = await file.arrayBuffer();
       let text;
-      try { text = new TextDecoder("utf-8", {fatal:true}).decode(bytes); }
-      catch { text = new TextDecoder("gb18030").decode(bytes); }
+      if (/\.topo$/i.test(file.name)) text = window.LabWorkspace.readEnspTopology(bytes);
+      else {
+        try { text = new TextDecoder("utf-8", {fatal:true}).decode(bytes); }
+        catch { text = new TextDecoder("gb18030").decode(bytes); }
+      }
       if (!text.trim()) throw new Error(file.name + " 是空文件，请添加有内容的材料。");
       const name = file.name.slice(0,120);
       if (materials.size >= 20 && !materials.has(name)) throw new Error("一次诊断最多添加20份材料。");
@@ -652,11 +656,12 @@ async function waitForRecording(id) {
       if (materials.size >= 20 && !materials.has(status.material_name) && !replaced.length) throw new Error("材料已达20份，请移除部分材料后重新添加。");
       for (const [oldId, old] of replaced) {
         materials.delete(old.material_name);
+        window.LabWorkspace.replaceTopologyImage(old.material_name, status.material_name);
         screenshots.delete(oldId);
       }
       collection.set(id, status); materials.set(status.material_name, status.transcript);
       renderMaterials(); renderRecordingChoices(); await previewOperations();
-      requestState("success", status.kind === "image" ? "截图已识别，可查看原图和修正文字。" : "录屏文字已提取，操作时间线已更新。");
+      requestState("success", status.kind === "image" ? status.message : "录屏文字已提取，操作时间线已更新。");
       const clean = new URL(window.location.href); clean.searchParams.delete("recording"); window.history.replaceState(null, "", clean);
       return;
     }
@@ -1127,8 +1132,12 @@ $("close-screenshot").addEventListener("click", () => $("screenshot-dialog").clo
 for (const type of ["dragenter", "dragover"]) $("drop-zone").addEventListener(type, event => { event.preventDefault(); if (!busy) $("drop-zone").classList.add("dragging"); });
 $("drop-zone").addEventListener("dragleave", () => $("drop-zone").classList.remove("dragging"));
 $("drop-zone").addEventListener("drop", async event => { event.preventDefault(); $("drop-zone").classList.remove("dragging"); await addFiles(event.dataTransfer.files); });
-async function submitAnalysis() {
+async function submitAnalysis(topologyReviewed = false) {
   if (busy) return;
+  if (!topologyReviewed && !sessionId && !demoActive && materials.size) {
+    window.LabWorkspace.reviewDiagnosis();
+    return;
+  }
   let request;
   try {
     const input = requestPayload(); request = beginRequest("analyze", input.question);
@@ -1357,6 +1366,11 @@ window.LabWorkspace.init({api, element, message, materials, recordings, screensh
     if (room.session.revision !== room.revision) { materialsPending = true; $("result-state").textContent = "队友已补充材料 · 下方为上一次分析"; syncContinuation(); }
   },
   locate:locateCitation,
+  imageUrl:mediaUrl,
+  openScreenshot:showScreenshot,
+  pickMaterials:() => $("material-files").click(),
+  materialsChanged:() => { renderMaterials(); materialChanged(); },
+  analyze:() => submitAnalysis(true),
   ask:text => { if (sessionId) performInteraction("ask", text); else { $("problem").value = text; syncComposerSend(); $("problem").focus(); } },
   challenge:demo => {
     if (busy || sessionId || materials.size) return message("点击“新的排查”后，可载入找错练习。", true), false;

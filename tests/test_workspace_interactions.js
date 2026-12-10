@@ -33,6 +33,33 @@ async function demoChecks() {
   assert.match(notes.at(-1),/失败/);
 }
 
+async function topologyReviewChecks() {
+  let reviews = 0, diagnoses = 0;
+  const context = vm.createContext({
+    busy:false, sessionId:null, demoActive:false, activeRequest:null,
+    materials:new Map([["R1.cfg", "sysname R1"]]),
+    window:{LabWorkspace:{reviewDiagnosis(){reviews++;}}},
+    requestPayload:() => ({question:"Where is the fault?"}),
+    beginRequest() { return context.activeRequest = {type:"analyze"}; },
+    async diagnose() { diagnoses++; return {llm:{status:"ok"}}; },
+    showResult(){}, finishRequest(){}, clearInterval(){}, setBusy(){}, requestTimer:null,
+  });
+  vm.runInContext(part("async function submitAnalysis(", '$("analyze").addEventListener("click", () => sessionId'), context);
+  await vm.runInContext("submitAnalysis()", context);
+  assert.equal(reviews, 1);
+  assert.equal(diagnoses, 0, "uploaded materials wait for topology review before the diagnosis request");
+
+  await vm.runInContext("submitAnalysis(true)", context);
+  assert.equal(diagnoses, 1, "confirming the topology submits the draft");
+  context.materials.clear();
+  await vm.runInContext("submitAnalysis()", context);
+  assert.equal(diagnoses, 2, "a text-only question can be sent directly");
+  context.materials.set("R1.log", "<R1>display ospf peer");
+  context.sessionId = "existing-session";
+  await vm.runInContext("submitAnalysis()", context);
+  assert.equal(diagnoses, 3, "existing sessions can continue with updated evidence");
+}
+
 async function previewChecks() {
   const slow=deferred(), histories=[], repairs=[], messages=[];
   const context=vm.createContext({previewNumber:0, materials:new Map([["log","<R1> bad command"]]),
@@ -181,7 +208,7 @@ async function sameNameReplayChecks() {
   video.pause = video.load = () => {};
   video.getAttribute = () => video.src;
   video.removeAttribute = () => { video.src = undefined; };
-  const context = vm.createContext({$, URL, window:{location:{href:"http://localhost/"}, history:{replaceState(){}}},
+  const context = vm.createContext({$, URL, window:{location:{href:"http://localhost/"}, history:{replaceState(){}}, LabWorkspace:{replaceTopologyImage(){}}},
     recordings:new Map(), screenshots:new Map(), materials:new Map(), videoReady:true, replaySeek:0, operationHistory:null,
     mediaUrl:value=>value, syncWorkspaceLayout(){},requestState(){},renderMaterials(){},previewOperations:async()=>{},
     element:(tag,text)=>({tag,text}), api:async route=>statuses.get(route.split("/").at(-1))});
@@ -233,7 +260,7 @@ async function commandOutputChecks() {
     materialScope:0, sessionId:"saved-session", legacySession:false, busy:false, evidenceKind:"user_submitted", knowledgeScope:"default",
     defaultQuestion:"default",activeRequest:{},syncWorkspaceLayout(){},syncComposerSend(){},renderRecordingChoices(){},previewOperations(){},materialChanged(){},
     message:(text,error)=>notes.push({text,error}), window:{
-      LabWorkspace:{preview(){},prepareDiagnosis:async()=>{}}, LabTasks:{run:async input=>{submitted=input;return {llm:{status:"ok"}};}},
+      LabWorkspace:{preview(){},removeTopologyImage(){},prepareDiagnosis:async()=>{}}, LabTasks:{run:async input=>{submitted=input;return {llm:{status:"ok"}};}},
       LabConversation:{renderMaterials:(element,props)=>{rendered=props;},locateMaterial:(element,name,line,quote)=>locations.push({name,line,quote})}
     }});
   vm.runInContext(part("function restoreSubmittedMaterials(","function showScreenshot("),context);
@@ -309,6 +336,6 @@ function historyChecks() {
   media.matches=false; media.changed(); assert.equal($("session-sidebar").hidden,false,"mobile close must not overwrite desktop preference");
 }
 
-(async()=>{await demoChecks();await previewChecks();repairTimelineChecks();await replayChecks();replayLinkChecks();await sameNameReplayChecks();await commandOutputChecks();historyChecks();
+(async()=>{await demoChecks(); await topologyReviewChecks();await previewChecks();repairTimelineChecks();await replayChecks();replayLinkChecks();await sameNameReplayChecks();await commandOutputChecks();historyChecks();
   console.log("Workspace interactions passed: load races, partial previews, stale results, matched video seek/play and responsive Ctrl+B sidebar");
 })().catch(error=>{console.error(error);process.exitCode=1;});
