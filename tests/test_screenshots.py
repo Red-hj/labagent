@@ -79,6 +79,22 @@ class ScreenshotTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "20MB"):
                 service.upload(io.BytesIO(), MAX_IMAGE_BYTES+1, "large.png")
 
+    def test_topology_image_remains_available_without_ocr_text(self):
+        from PIL import Image
+
+        root = ROOT / "runtime/tests"; root.mkdir(parents=True, exist_ok=True)
+        empty = SimpleNamespace(txts=[], boxes=[], scores=[])
+        with tempfile.TemporaryDirectory(dir=root) as temp, patch("scripts.extract_recording.create_ocr", return_value=lambda *args, **kwargs: empty):
+            folder = Path(temp)
+            Image.new("RGB", (16, 16), "white").save(folder / "image.png")
+            (folder / "status.json").write_text(json.dumps({"id":"a"*32,"name":"topology.png","suffix":".png","kind":"image"}), encoding="utf-8")
+            extract_image(folder)
+            status = json.loads((folder / "status.json").read_text(encoding="utf-8"))
+            self.assertEqual(status["status"], "ready")
+            self.assertEqual(status["regions"], [])
+            self.assertTrue((folder / "preview.jpg").is_file())
+            self.assertTrue((folder / "transcript.log").read_text(encoding="utf-8"))
+
     def test_invalid_image_returns_a_reupload_message(self):
         root = ROOT / "runtime/tests"; root.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=root) as temp:

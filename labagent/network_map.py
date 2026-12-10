@@ -9,6 +9,7 @@ from .operation_history import inspect_history
 
 IP = r"(?:\d{1,3}\.){3}\d{1,3}"
 DEVICE = r"[A-Za-z][A-Za-z0-9_.-]{0,39}"
+TOPOLOGY_DEVICE = r"[^\W\d][\w.-]{0,39}"
 LINUX_ADDRESS = re.compile(r"(\S+?)\s+(UP|DOWN|UNKNOWN|LOWERLAYERDOWN|DORMANT)\s+(.*)")
 
 PATH_TOOL = {"type": "function", "function": {
@@ -20,6 +21,7 @@ PATH_TOOL = {"type": "function", "function": {
 
 def build_map(sources, *, previous_materials=None, include_history=False):
     nodes, edges, arps = {}, {}, []
+    native_topology = False
 
     def node(name):
         if name not in nodes:
@@ -40,6 +42,7 @@ def build_map(sources, *, previous_materials=None, include_history=False):
                  "network": str(parsed.network), "shutdown": False, "evidence": [ref]}
         n["interfaces"] = [old for old in n["interfaces"] if old["name"] != iface] + [entry]
         evidence(n, ref)
+        return entry
 
     runtime = runtime_evidence_blocks(sources, previous_materials, include_history=include_history)
     current_sections = {(block["source_id"], block["start"]) for block in runtime}
@@ -62,14 +65,19 @@ def build_map(sources, *, previous_materials=None, include_history=False):
             ref = citation(block, number)
             if match := re.fullmatch(r"(?:sysname|hostname)\s+(" + DEVICE + r")", text, re.I):
                 current = node(match[1]); evidence(current, ref)
+            if match := re.fullmatch(r"设备\s*[:：]\s*(" + TOPOLOGY_DEVICE + r")", text):
+                evidence(node(match[1]), ref)
+                native_topology |= block["material"].lower().endswith(".topo") and block["kind"] == "submitted_material"
             if re.search(r"\s(?:--+|→|<->)\s", text):
                 clean = re.sub(r"[（(][^）)]*[）)]", "", text)
                 parts = re.split(r"\s*(?:--+|→|<->)\s*", clean)
-                names = [m[1] for part in parts if (m := re.match(r"^(" + DEVICE + r")(?:的|\s|$)", part.strip()))]
-                for left, right in zip(names, names[1:]):
-                    if left == right:
+                names = [re.match(r"^(" + TOPOLOGY_DEVICE + r")(?:的|\s|$)", part.strip()) for part in parts]
+                for left_match, right_match in zip(names, names[1:]):
+                    if not left_match or not right_match or left_match[1] == right_match[1]:
                         continue
-                    node(left); node(right)
+                    left, right = left_match[1], right_match[1]
+                    evidence(node(left), ref)
+                    evidence(node(right), ref)
                     key = tuple(sorted((left, right)))
                     edges[key] = {"source": left, "target": right, "kind": "declared", "label": "拓扑连线", "evidence": [ref]}
             if match := re.search(r"\b(" + DEVICE + r")地址(?:为|是|[:：])\s*(" + IP + r")/(\d+)", text):
@@ -91,12 +99,9 @@ def build_map(sources, *, previous_materials=None, include_history=False):
                     if ipv4:
                         address(current, link.split("@", 1)[0], ipv4[1], ipv4[2], ref)
             if current_output and block["command"] == "display ip interface brief" and (brief := VRP_INTERFACE_BRIEF_ROW.fullmatch(text)):
-                name, value, prefix, link = brief.groups()
-                address(current, name, value, prefix, ref)
-                if link.casefold() == "*down":
-                    for entry in current["interfaces"]:
-                        if entry["name"] == name:
-                            entry["shutdown"] = True
+                name, value, prefix, physical, protocol = brief.groups()
+                if entry := address(current, name, value, prefix, ref):
+                    entry.update(physical=physical.lower(), protocol=protocol.lower(), shutdown=physical.lower() == "*down")
             if match := re.match(r"interface\s+(\S+)", text, re.I):
                 iface = match[1]
             elif text in ("#", "!", "return", "quit", "exit"):
@@ -145,10 +150,10 @@ def build_map(sources, *, previous_materials=None, include_history=False):
                 if edge["kind"] != "declared":
                     continue
                 other = edge["target"] if edge["source"] == name else edge["source"] if edge["target"] == name else None
-                if other and other not in visited and (other == right or re.match(r"(?:SW|LSW)\d", other, re.I)):
+                if other and other not in visited and (other == right or re.fullmatch(r"(?:SW|LSW|CLOUD|HUB)\d+", other, re.I)):
                     visited.add(other); queue.append((other, path + [other]))
         return []
-    for index, left in enumerate(values):
+    for index, left in enumerate(values if not native_topology else []):
         for right in values[index + 1:]:
             key = tuple(sorted((left["id"], right["id"])))
             for a in left["interfaces"]:

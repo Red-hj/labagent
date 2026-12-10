@@ -19,6 +19,8 @@ class Element {
     this.tag = tag;
     this.children = [];
     this.dataset = {};
+    this.attributes = {};
+    this.style = {};
     this.events = {};
     this.elements = { score: { value: "" }, feedback: { value: "" } };
     this.textContent = this.value = "";
@@ -32,6 +34,7 @@ class Element {
   querySelectorAll() { return []; }
   querySelector(tag) { return this.children.find((child) => child.tag === tag); }
   addEventListener(type, listener) { this.events[type] = listener; }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
 }
 
 function page(pathname, request) {
@@ -42,7 +45,10 @@ function page(pathname, request) {
   };
   node("join-form").append(new Element("button"));
   const context = vm.createContext({
-    document: { getElementById: node, createElement: (tag) => new Element(tag) },
+    document: {
+      getElementById: node, createElement: (tag) => new Element(tag),
+      createElementNS: (_namespace, tag) => new Element(tag),
+    },
     location: { pathname, search: "" },
     history: { replaceState() {} },
     URL, URLSearchParams, setTimeout() {},

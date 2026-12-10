@@ -63,7 +63,7 @@
   <main>
     <div id="room-summary" class="room-summary" hidden></div>
     <section id="collaboration" class="card collaboration" aria-label="协作排障室" hidden></section>
-    <section id="network-map" class="card network-map" aria-label="会解释的网络地图" hidden></section>
+    <section id="network-map" class="card network-map" aria-label="实验拓扑" hidden></section>
     <div id="diagnosis-workspace" class="workspace is-start">
       <div class="start-intro"><h1 lang="en">How can I help you?</h1></div>
       <section class="card result-card" aria-labelledby="result-heading">
@@ -132,10 +132,10 @@
             <div class="composer-add">
               <button id="add-material-menu" class="composer-icon" type="button" aria-label="添加材料" popovertarget="attachment-menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
               <div id="attachment-menu" class="attachment-menu" popover>
-                <button id="choose-files" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 21h12a1 1 0 0 0 1-1V9l-6-6H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1Zm7-18v6h6m-7 9v-6m-2 2 2-2 2 2"/></svg>上传配置、日志或截图</button>
+                <button id="choose-files" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 21h12a1 1 0 0 0 1-1V9l-6-6H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1Zm7-18v6h6m-7 9v-6m-2 2 2-2 2 2"/></svg>上传拓扑、配置、日志或截图</button>
                 <button id="open-knowledge" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a1 1 0 0 1 1-1h5l2 2h8a1 1 0 0 1 1 1v2M3 8v11h16l3-9H6l-3 9"/></svg>从资料库选择</button>
               </div>
-              <input id="material-files" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.txt,.cfg,.conf,.log,.md,.json,.mp4,.webm,.mov,.mkv" hidden>
+              <input id="material-files" type="file" multiple accept=".topo,.png,.jpg,.jpeg,.webp,.txt,.cfg,.conf,.log,.md,.json,.mp4,.webm,.mov,.mkv" hidden>
             </div>
             <div class="composer-text">
               <label for="problem" class="sr-only">描述实验问题</label>

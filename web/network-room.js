@@ -4,7 +4,9 @@ window.LabWorkspace = (() => {
   let network = null, selectedSource = "", target = "", previewId = 0, selectedNode = "", seenResult = "";
   let conflict = null, pending = false, challenge = null;
   let roomEpoch = 0;
-  let view = "diagnosis";
+  let view = "diagnosis", reviewingTopology = false, mapStatus = "";
+  const topologyImageMaterial = "实验拓扑原图.txt";
+  const emptyNetwork = () => ({nodes:[], links:[], pings:[], targets:[]});
   const $ = id => document.getElementById(id);
   const el = (tag, text, cls) => c.element(tag, text, cls);
   const storage = (key, value) => { try { if (value === undefined) return localStorage.getItem(key); localStorage.setItem(key, value); } catch {} };
@@ -40,6 +42,7 @@ window.LabWorkspace = (() => {
   }
   function showView(next) {
     view = next;
+    if (view !== "map") reviewingTopology = false;
     $("diagnosis-workspace").hidden = view !== "diagnosis";
     $("network-map").hidden = view !== "map";
     $("collaboration").hidden = view !== "team";
@@ -172,12 +175,68 @@ window.LabWorkspace = (() => {
     } catch (error) { if (epoch === roomEpoch && room?.id === id) $("room-status").textContent = "同步暂时中断 · " + error.message; }
     finally { polling = false; }
   }
+  function readEnspTopology(buffer) {
+    const bytes = new Uint8Array(buffer);
+    const encoding = bytes[0] === 0xfe || (bytes[0] === 0 && bytes[1] === 0x3c) ? "utf-16be"
+      : bytes[0] === 0xff || bytes[1] === 0 ? "utf-16le" : "utf-8";
+    const xml = new DOMParser().parseFromString(new TextDecoder(encoding, {fatal:true}).decode(buffer), "application/xml");
+    const devices = new Map();
+    for (const device of xml.querySelectorAll("topo > devices > dev")) {
+      const id = device.getAttribute("id")?.toLowerCase(), name = device.getAttribute("name")?.trim();
+      if (!id || !name || !/^[\p{L}_][\p{L}\p{N}_.-]{0,39}$/u.test(name) || devices.has(id)) {
+        throw new Error("eNSP 文件中有无效设备名称或编号，请检查后重新保存拓扑。");
+      }
+      devices.set(id, name);
+    }
+    if (!devices.size || xml.querySelector("parsererror") || new Set(devices.values()).size !== devices.size) {
+      throw new Error("无法读取 eNSP 拓扑，请确认 .topo 文件可在 eNSP 中打开，且设备名称各不相同。");
+    }
+    const links = [];
+    for (const link of xml.querySelectorAll("topo > lines > line")) {
+      const left = devices.get(link.getAttribute("srcDeviceID")?.toLowerCase());
+      const right = devices.get(link.getAttribute("destDeviceID")?.toLowerCase());
+      if (!left || !right) throw new Error("eNSP 文件含有无法对应设备的连线，请检查后重新保存拓扑。");
+      if (left !== right) links.push(left + " -- " + right);
+    }
+    return [...Array.from(devices.values(), name => "设备：" + name), ...new Set(links)].join("\n");
+  }
+  function topologyImage() {
+    const source = c.materials.get(topologyImageMaterial);
+    return [...c.screenshots.values()].find(image => c.materials.has(image.material_name)
+      && source === "用户指定的实验拓扑原图：" + image.material_name);
+  }
+  function replaceTopologyImage(from, to) {
+    const source = "用户指定的实验拓扑原图：";
+    if (c.materials.get(topologyImageMaterial) !== source + from) return;
+    if (to) c.materials.set(topologyImageMaterial, source + to);
+    else c.materials.delete(topologyImageMaterial);
+  }
+  function selectTopologyImage(id) {
+    const image = c.screenshots.get(id);
+    if (!image) c.materials.delete(topologyImageMaterial);
+    else {
+      if (c.materials.size >= 20 && !c.materials.has(topologyImageMaterial)) {
+        c.message("材料已达 20 份，请移除一份后再指定拓扑截图。", true);
+        renderMap();
+        return;
+      }
+      c.materials.set(topologyImageMaterial, "用户指定的实验拓扑原图：" + image.material_name);
+    }
+    c.materialsChanged();
+  }
+  function reviewDiagnosis() {
+    reviewingTopology = true;
+    showView("map");
+    renderMap();
+    $("topology-heading").focus();
+  }
   function svg(tag, attrs) { const node = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [key,value] of Object.entries(attrs || {})) node.setAttribute(key,value); return node; }
   function refs(container, items) {
     for (const ref of items) { const b = button(ref.device + " · 第" + ref.line + "行 ↗", () => { showView("diagnosis"); c.locate(ref); }, "text-button"); container.append(b, el("pre", ref.quote)); }
   }
   function detailNode(id) {
-    selectedNode = id; const n = network.nodes.find(n => n.id === id); if (!n) return;
+    const n = network.nodes.find(n => n.id === id); if (!n) return;
+    selectedNode = id;
     const detail = $("map-detail"); detail.replaceChildren(el("h3", id));
     for (const i of n.interfaces) detail.append(el("p", i.name + " · " + i.address + "/" + i.prefix + (i.shutdown ? " · shutdown" : "")));
     if (n.gateway) detail.append(el("p", "默认网关 " + n.gateway.address));
@@ -193,9 +252,16 @@ window.LabWorkspace = (() => {
     while (queue.length) { const id = queue.shift(); for (const edge of network.links) { const other = edge.source === id ? edge.target : edge.target === id ? edge.source : null; if (other && !levels.has(other)) { levels.set(other, levels.get(id) + 1); queue.push(other); } } }
     let last = Math.max(...levels.values()); for (const n of nodes) if (!levels.has(n.id)) levels.set(n.id, ++last);
     const columns = new Map(); for (const n of nodes) { const level = levels.get(n.id); if (!columns.has(level)) columns.set(level, []); columns.get(level).push(n); }
-    const height = Math.max(220, Math.max(...[...columns.values()].map(a => a.length)) * 115 + 50), positions = new Map();
-    for (const [level, group] of columns) for (const [index,n] of group.entries()) positions.set(n.id, {x:last ? 90 + level / last * 700 : 440, y:(index + 1) * height / (group.length + 1)});
-    const canvas = svg("svg", {viewBox:"0 0 880 " + height, role:"img", "aria-label":"实验网络拓扑，点击设备查看依据"});
+    const height = Math.max(220, Math.max(...[...columns.values()].map(group => group.length)) * 115 + 50);
+    const width = Math.max(360, 180 + last * 165), positions = new Map();
+    for (const [level, group] of columns) {
+      for (const [index, node] of group.entries()) {
+        positions.set(node.id, {x:last ? 90 + level * (width - 180) / last : width / 2,
+          y:(index + 1) * height / (group.length + 1)});
+      }
+    }
+    const canvas = svg("svg", {viewBox:"0 0 " + width + " " + height, role:"group", "aria-label":"实验网络拓扑，点击设备查看依据"});
+    canvas.style.minWidth = width + "px";
     const active = network.explanation?.path || [];
     for (const edge of network.links) {
       const a = positions.get(edge.source), b = positions.get(edge.target); if (!a || !b) continue;
@@ -208,7 +274,7 @@ window.LabWorkspace = (() => {
       const p = positions.get(n.id), g = svg("g", {class:"map-node " + (active.includes(n.id) ? "active " : "") + (fault ? "failed" : ""), tabindex:"0",role:"button","aria-label":n.id + " 查看设备依据"});
       g.append(svg("rect", {x:p.x-51,y:p.y-28,width:102,height:56,rx:14}));
       const label = svg("text", {x:p.x,y:p.y+4,"text-anchor":"middle"}); label.textContent = n.id.length > 10 ? n.id.slice(0,9) + "…" : n.id; g.append(label);
-      const ip = svg("text", {x:p.x,y:p.y+48,"text-anchor":"middle",class:"map-ip"}); ip.textContent = n.interfaces[0]?.address || "待补设备信息"; g.append(ip);
+      const ip = svg("text", {x:p.x,y:p.y+48,"text-anchor":"middle",class:"map-ip"}); ip.textContent = n.interfaces[0]?.address || "未提供接口地址"; g.append(ip);
       g.addEventListener("click", () => detailNode(n.id)); g.addEventListener("keydown", event => { if (["Enter"," "].includes(event.key)) { event.preventDefault(); detailNode(n.id); } }); canvas.append(g);
     }
     host.append(canvas);
@@ -228,12 +294,20 @@ window.LabWorkspace = (() => {
   }
   async function preview() {
     const id = ++previewId;
-    if (!c.materials.size) { network = {nodes:[],links:[],pings:[],targets:[]}; renderMap(); return; }
+    network = emptyNetwork();
+    mapStatus = c.materials.size ? "正在从材料整理设备和连线…" : "";
+    renderMap();
+    if (!c.materials.size) return;
     try {
       const next = await c.api("/api/network/inspect", {materials:Object.fromEntries(c.materials)});
       if (id !== previewId) return;
-      network = next; renderMap();
-    } catch (error) { if (id === previewId) c.message("网络地图：" + error.message, true); }
+      network = next;
+      mapStatus = "";
+    } catch (error) {
+      if (id !== previewId) return;
+      mapStatus = "暂时无法生成拓扑 · " + error.message;
+    }
+    renderMap();
   }
   async function trace() {
     selectedSource = $("map-source").value; target = $("map-target").value.trim();
@@ -251,9 +325,78 @@ window.LabWorkspace = (() => {
     if ($("map-target")) target = $("map-target").value;
     if ($("map-source")) selectedSource = $("map-source").value;
     section.replaceChildren();
-    const heading = el("div", undefined, "dialogue-heading"); heading.append(el("h2", "会解释的网络地图"), el("span", "点设备看依据 · 选目标查路径")); section.append(heading);
-    if (!network.nodes.length) {
-      const empty = el("div",undefined,"empty-result"); empty.append(el("span","◇","empty-symbol"),el("h3", c.materials.size ? "补充设备与拓扑信息" : "先把实验材料带进来"),el("p",c.materials.size ? "上传带设备名的配置、地址信息或拓扑说明后，地图会自动整理设备和连线。" : "截图识别文字、设备配置和拓扑说明会汇成一张可检查路径的网络地图。"),button("回到工作台添加材料",() => showView("diagnosis"))); section.append(empty); return;
+    const heading = el("h2", reviewingTopology ? "先确认实验拓扑" : "实验拓扑");
+    heading.id = "topology-heading";
+    heading.tabIndex = -1;
+    const header = el("div", undefined, "dialogue-heading");
+    header.append(heading);
+    section.append(header);
+    const original = topologyImage();
+    const native = [...c.materials.keys()].some(name => /\.topo$/i.test(name));
+    const hasTopology = network.nodes.length > 0 && (native || network.links.length > 0 || network.nodes.length === 1);
+    const images = [...c.screenshots.values()].filter(image => c.materials.has(image.material_name));
+    const toolbar = el("div", undefined, "map-controls");
+    if (images.length) {
+      const select = el("select");
+      select.setAttribute("aria-label", "拓扑来源");
+      const auto = el("option", "使用材料生成的拓扑"); auto.value = ""; select.append(auto);
+      for (const image of images) {
+        const option = el("option", "使用截图 · " + image.name);
+        option.value = image.id;
+        select.append(option);
+      }
+      select.value = original?.id || "";
+      select.addEventListener("change", () => {
+        if (c.busy()) { select.value = original?.id || ""; return; }
+        selectTopologyImage(select.value);
+      });
+      toolbar.append(select);
+    }
+    toolbar.append(button("上传拓扑或材料", c.pickMaterials));
+    if (reviewingTopology) {
+      const ready = original || (!mapStatus && hasTopology);
+      if (ready) toolbar.append(button("确认拓扑并开始排障", () => {
+        showDiagnosis();
+        return c.analyze();
+      }, "send-button"));
+    }
+    toolbar.append(button("返回排障工作台", showDiagnosis, "text-button"));
+    section.append(toolbar);
+    if (original) {
+      const image = el("img", undefined, "map-original-image");
+      image.src = c.imageUrl(original.image_url);
+      image.alt = original.name;
+      section.append(image, button("放大原图", () => c.openScreenshot(original)),
+        el("p", native ? "排障会结合 eNSP 文件中的连线和截图识别的文字。"
+          : "排障会读取截图识别的文字。上传 .topo 文件或连线说明，可补充截图里的设备连接。", "section-note"));
+    }
+    if (mapStatus) {
+      section.append(el("p", mapStatus, "section-note"));
+      if (mapStatus.startsWith("暂时")) section.append(button("重试生成", preview));
+      return;
+    }
+    if (!network.nodes.length || (!original && !hasTopology)) {
+      section.append(el("p", network.nodes.length ? "已识别设备 " + network.nodes.map(n => n.id).join("、") + "，还需提供设备之间的连线。" :
+        "可上传 eNSP 的 .topo 文件或拓扑截图，也可用配置和日志生成拓扑。", "section-note"));
+      section.append(el("p", "用文本补充时，每行写一段连线，例如 PC1 -- R1 -- R2 -- PC2。", "section-note"));
+      if (!network.nodes.length) return;
+    }
+    const summary = el("h3", native ? "eNSP 文件中的拓扑" : original ? "材料中的设备与连线" : "根据材料生成的拓扑", "map-summary");
+    section.append(summary);
+    const layout = el("div", undefined, "map-layout"), graph = el("div", undefined, "map-graph"); graph.id = "map-graph";
+    const detail = el("div", undefined, "map-detail"); detail.id = "map-detail";
+    detail.append(el("p", "点击设备查看接口地址和原文。", "section-note")); layout.append(graph,detail);
+    section.append(layout,el("p","左右滑动地图，查看其他设备。","map-pan-hint"));
+    if (network.links.length) {
+      const links = el("ul", undefined, "map-link-summary");
+      for (const edge of network.links) {
+        links.append(el("li", edge.source + " ↔ " + edge.target + " · " + (edge.kind === "declared"
+          ? "材料给出的连线" : "同网段推测 " + edge.label)));
+      }
+      section.append(links);
+      if (network.links.some(edge => edge.kind === "subnet")) {
+        section.append(el("p", "实线为材料给出的连线。虚线表示同网段推测，需核对实际接线。", "map-legend"));
+      }
     }
     const form = el("form", undefined, "map-controls"), source = el("select"); source.id = "map-source"; source.setAttribute("aria-label", "源设备");
     if (!network.nodes.some(n => n.id === selectedSource)) selectedSource = network.nodes.find(n => /^PC/i.test(n.id))?.id || network.nodes[0].id;
@@ -263,9 +406,6 @@ window.LabWorkspace = (() => {
     const targets = el("datalist"); targets.id = "map-targets"; for (const value of network.targets) { const o = el("option"); o.value = value; targets.append(o); }
     const send = el("button", "检查这条路径", "send-button"); send.type = "submit";
     form.append(source,el("span", "→"),input,targets,send); form.addEventListener("submit", event => { event.preventDefault(); run(trace); }); section.append(form);
-    const layout = el("div", undefined, "map-layout"), graph = el("div", undefined, "map-graph"); graph.id = "map-graph";
-    const detail = el("div", undefined, "map-detail"); detail.id = "map-detail"; detail.append(el("p", "点击设备，查看接口地址和对应材料。", "section-note")); layout.append(graph,detail); section.append(layout,el("p","左右滑动地图，查看其他设备。","map-pan-hint"));
-    section.append(el("p", "实线：材料中的拓扑连线　虚线：接口同网段关系　加粗：所选路径", "map-legend"));
     const steps = el("div"); steps.id = "map-steps"; section.append(steps); draw(); renderExplanation(); if (selectedNode) detailNode(selectedNode);
   }
   function init(adapter) {
@@ -310,5 +450,6 @@ window.LabWorkspace = (() => {
     if (room.session) input.session_id = room.session.session_id; else delete input.session_id;
   }
   function leave() { clearInterval(pollTimer); ++roomEpoch; ++previewId; room = null; base = null; conflict = null; seenResult = ""; challenge = null; selectedNode = ""; target = ""; renderRoom(); renderConflict(); $("challenge-answers").replaceChildren(); showDiagnosis(); }
-  return {init,start,changed,preview,sessionUrl,prepareDiagnosis,leave,resultsAvailable,showDiagnosis};
+  return {init,start,changed,preview,sessionUrl,prepareDiagnosis,leave,resultsAvailable,showDiagnosis,
+    reviewDiagnosis,readEnspTopology,replaceTopologyImage,removeTopologyImage:name => replaceTopologyImage(name)};
 })();

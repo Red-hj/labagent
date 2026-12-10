@@ -65,6 +65,23 @@
 .map-controls select { flex: 0 1 160px; }
 .map-controls input { flex: 1 1 180px; }
 .map-controls .send-button { padding: 9px 18px; }
+.map-original-image {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  max-height: 540px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  margin-bottom: 10px;
+}
+.map-summary { font-size: 15px; margin: 18px 0 10px; }
+.map-link-summary {
+  padding-left: 24px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
 
 .map-layout {
   display: grid;
@@ -86,7 +103,7 @@
 html[data-theme="dark"] .map-graph {
   background-color: #1a1a1d;
 }
-.map-graph svg { display: block; width: 100%; min-width: 660px; min-height: 260px; }
+.map-graph svg { display: block; width: 100%; min-height: 220px; }
 
 @keyframes dashFlow {
   from { stroke-dashoffset: 240; }
