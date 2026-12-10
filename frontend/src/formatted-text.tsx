@@ -2,6 +2,10 @@ import {useEffect, useState, type ReactNode} from "react";
 
 const CLI_LINE_RE = /^\s*(?:<[A-Za-z0-9_.-]{1,24}>|\[[A-Za-z0-9_.-]{1,24}(?:-[^\]]+)?\]|[A-Za-z0-9_.-]{1,24}[>#]|[$#]\s+\S|(?:display|system-view|interface|ospf|area|network|ip\s+(?:address|route|pool|link|addr)|ipconfig|arp|nslookup|netstat|ping|tracert|traceroute|undo|quit|return|save|shutdown|no\s+shutdown|router\s+ospf|show\s+|vtysh|configure\s+terminal)\b)/i;
 const INLINE_EXEC_CMD_RE = /(?:执行|输入|运行)\s*((?:display|ipconfig|ping|tracert|traceroute|arp|show|ip\s+(?:route|addr|link)|vtysh)(?:\s+[/A-Za-z0-9_.:-]+){0,6})/i;
+const CODE_FENCE = /^\s*```([A-Za-z0-9_-]*)\s*$/;
+const HEADING = /^\s*(#{1,4})\s+(.+)$/;
+const BULLET = /^\s*[-*•]\s+(.+)$/;
+const NUMBERED = /^\s*\d+[.)]\s+(.+)$/;
 const TECH_TOKEN_SOURCE = "(?:`[^`]+`|\\*\\*[^*]+\\*\\*|\\b(?:\\d{1,3}\\.){3}\\d{1,3}(?:\\/\\d{1,2})?\\b|\\b(?:GigabitEthernet|FastEthernet|Ethernet|Eth-Trunk|Loopback|Vlanif|Serial|Tunnel|GE|FE|eth|ens|wlan)\\d+(?:\\/\\d+){0,3}(?:\\.\\d+)?\\b)";
 
 export function CopyButton({text, label = "复制", copiedLabel = "已复制", className = "copy-btn"}:
@@ -73,6 +77,22 @@ function isCliLine(line: string): boolean {
   return CLI_LINE_RE.test(trimmed);
 }
 
+function splitLongParagraph(text: string): string[] {
+  if (text.length <= 180) return [text];
+  const searchable = text.replace(/`[^`\n]+`|\*\*[^*\n]+\*\*/g, token => " ".repeat(token.length));
+  const endOfSentence = /(?:[。！？][”’」』）】"']*|[.!?](?=\s|$)|\n+)/g;
+  const paragraphs: string[] = [];
+  let start = 0;
+  for (const match of searchable.matchAll(endOfSentence)) {
+    const end = match.index! + match[0].length;
+    if (end - start < 110 || text.length - end < 34) continue;
+    paragraphs.push(text.slice(start, end).trim());
+    start = end;
+  }
+  paragraphs.push(text.slice(start).trim());
+  return paragraphs;
+}
+
 function parseBlocks(source: string): Block[] {
   const blocks: Block[] = [];
   const lines = source.replace(/\r\n/g, "\n").split("\n");
@@ -82,7 +102,7 @@ function parseBlocks(source: string): Block[] {
     const line = lines[i];
     if (!line.trim()) { i++; continue; }
 
-    const fence = line.match(/^\s*```([A-Za-z0-9_-]*)\s*$/);
+    const fence = line.match(CODE_FENCE);
     if (fence) {
       const lang = fence[1] || "CLI / 终端输出";
       const body: string[] = [];
@@ -96,7 +116,7 @@ function parseBlocks(source: string): Block[] {
       continue;
     }
 
-    const heading = line.match(/^\s*(#{1,4})\s+(.+)$/);
+    const heading = line.match(HEADING);
     if (heading) {
       blocks.push({kind:"heading", level:heading[1].length, text:heading[2].trim()});
       i++;
@@ -113,11 +133,11 @@ function parseBlocks(source: string): Block[] {
       continue;
     }
 
-    const bullet = line.match(/^\s*[-*•]\s+(.+)$/);
+    const bullet = line.match(BULLET);
     if (bullet) {
       const items: string[] = [];
       while (i < lines.length) {
-        const next = lines[i].match(/^\s*[-*•]\s+(.+)$/);
+        const next = lines[i].match(BULLET);
         if (!next) break;
         items.push(next[1]);
         i++;
@@ -126,11 +146,11 @@ function parseBlocks(source: string): Block[] {
       continue;
     }
 
-    const ordered = line.match(/^\s*\d+[.)]\s+(.+)$/);
+    const ordered = line.match(NUMBERED);
     if (ordered) {
       const items: string[] = [];
       while (i < lines.length) {
-        const next = lines[i].match(/^\s*\d+[.)]\s+(.+)$/);
+        const next = lines[i].match(NUMBERED);
         if (!next) break;
         items.push(next[1]);
         i++;
@@ -141,12 +161,12 @@ function parseBlocks(source: string): Block[] {
 
     const para: string[] = [];
     while (i < lines.length && lines[i].trim() &&
-      !/^\s*```/.test(lines[i]) && !/^\s*#{1,4}\s+/.test(lines[i]) &&
-      !/^\s*(?:[-*•]|\d+[.)])\s+/.test(lines[i]) && !isCliLine(lines[i])) {
+      !CODE_FENCE.test(lines[i]) && !HEADING.test(lines[i]) &&
+      !BULLET.test(lines[i]) && !NUMBERED.test(lines[i]) && !isCliLine(lines[i])) {
       para.push(lines[i]);
       i++;
     }
-    blocks.push({kind:"paragraph", text:para.join("\n")});
+    for (const text of splitLongParagraph(para.join("\n"))) blocks.push({kind:"paragraph", text});
   }
   return blocks;
 }

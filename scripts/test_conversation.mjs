@@ -20,15 +20,15 @@ assert.ok(html.includes("&lt;script&gt;user text&lt;/script&gt;"));
 assert.ok(!html.includes("<script>"));
 assert.ok(html.includes("&lt;strong&gt;up up&lt;/strong&gt;"));
 assert.ok(html.includes("队友"));
-assert.ok(html.includes("等 3 份"));
-assert.ok(html.includes("查看当时提交的材料"));
+assert.ok(!html.includes("topology.txt"),"submitted filenames should stay out of message bubbles");
+assert.ok(html.includes("查看提交记录"));
 assert.ok(html.includes("核对两列输出"));
-assert.ok(html.includes("本轮材料与依据"));
+assert.equal((html.match(/<summary>查看依据<\/summary>/g) || []).length,1);
 const failed = render([{attempt:2, user:"再看一次", assistant:"本次请求未完成", model_status:"unavailable"}]);
 assert.ok(failed.includes("chat-saved-error"));
 assert.ok(failed.includes('data-request-text="再看一次"'));
 const introductory = render([{user:"你好", assistant:"请提供实验材料"}]);
-assert.ok(!introductory.includes("本轮材料与依据"));
+assert.ok(!introductory.includes("查看依据"));
 const pendingRequest = {text:"检查新材料", type:"analyze", materialCount:2, started:Date.now(),
   message:"正在读取接口", delivered:true, elapsed:12, hint:"可以先写下一条"};
 const pending = renderToStaticMarkup(createElement(PendingTurn, {request:pendingRequest}));
@@ -70,7 +70,7 @@ const changed = render([{attempt:2, user:"核对新输出", assistant:"接口已
     redacted_only:false,truncated:false,preview:[
       {kind:"removed",line:2,text:"GE0/0/0 down"},
       {kind:"added",line:2,text:"GE0/0/0 up <script>"}]}]}}]);
-assert.ok(changed.includes("1份材料有变化"));
+assert.ok(changed.includes('<details class="chat-evidence">'),"material changes should remain collapsed");
 assert.ok(changed.includes("旧第2行：GE0/0/0 down"));
 assert.ok(changed.includes("新第2行：GE0/0/0 up &lt;script&gt;"));
 assert.ok(!changed.includes("<script>"));
@@ -84,6 +84,13 @@ assert.ok(rich.includes("inline-code"));
 assert.ok(rich.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
 assert.ok(!rich.includes("<script>alert(1)</script>"));
 assert.ok(!rich.includes("style=\""));
+
+const longAnswer = ("先核对两端的接口地址和掩码，确认它们属于同一网段。再对照两个终端的输出，确认链路两端都已启用。").repeat(6)
+  + "随后检查 `show route 10.0.0.1`。";
+const longReply = render([{user:"继续", assistant:longAnswer}]);
+assert.ok((longReply.match(/class="formatted-paragraph"/g) || []).length > 1);
+assert.ok(longReply.includes('<code class="inline-code">show route 10.0.0.1</code>'));
+assert.ok(render([{user:"继续", assistant:"``` bash extra\n- \n### \n文字仍可显示"}]).includes("文字仍可显示"));
 
 for (const action of ["display ospf peer brief", "在 R1 执行 display ospf peer brief，保留输出。"]) {
   const assistant = ["GE0/0/1 已启用。", action, "检查 10.3.3.3/32。", "收到了邻居通告吗？"].join("\n\n");

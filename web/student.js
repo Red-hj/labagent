@@ -9,7 +9,9 @@ let operationHistory = null;
 let previewNumber = 0;
 let videoReady = false;
 let sessionId = null;
-let materialsPending = false;
+let submittedMaterials = {};
+let materialChanges = {added:0, updated:0, removed:0};
+let roomNeedsReview = false;
 let materialScope = 0;
 let legacySession = false;
 let modelReady = false;
@@ -120,18 +122,21 @@ function syncComposerSend(draft) {
   const text = draft ?? (sessionId ? window.LabConversation.getDraft($("conversation-composer")) : $("problem").value);
   const hasMaterials = materials.size > 0 || commandOutputs.some(Boolean);
   $("analyze").disabled = busy || !modelReady || sessionProblem || legacySession
-    || !(text.trim() || (hasMaterials && (!sessionId || materialsPending)));
+    || !(text.trim() || (hasMaterials && (!sessionId || materialChanges.added || materialChanges.updated || roomNeedsReview)));
   $("drop-zone").dataset.multiline = String(text.includes("\n"));
 }
 function syncContinuation() {
   const continuing = Boolean(sessionId) && !legacySession;
+  const {added, updated, removed} = materialChanges;
+  const changes = [added && `新增 ${added} 份`, updated && `更新 ${updated} 份`, removed && `移除 ${removed} 份`].filter(Boolean);
+  const status = changes.join(" · ") || (roomNeedsReview ? "协作材料已变更" : "");
   $("continuation-status").hidden = !continuing;
   $("chat-shortcuts").hidden = !continuing;
-  $("chat-shortcuts").dataset.state = materialsPending ? "pending" : "ready";
-  $("verify-latest")?.classList?.toggle("is-primary-stage", Boolean(materialsPending));
-  if ($("shortcut-hint")) $("shortcut-hint").textContent = materialsPending ? "新材料已加入，点击“核对新结果”继续验收" : "修改后补充输出并核对新结果";
-  $("continuation-status").dataset.state = materialsPending ? "updated" : "saved";
-  $("continuation-status").textContent = materialsPending ? "新材料已加入当前排查，对话仍保留。点击“核对新结果”比较修改并检查实验目标。" : "当前排查会话已保留。修改后直接补充新配置或测试输出，再点“核对新结果”。";
+  $("chat-shortcuts").dataset.state = status ? "pending" : "ready";
+  $("verify-latest").classList.toggle("is-primary-stage", Boolean(added || updated || roomNeedsReview));
+  $("shortcut-hint").hidden = !status;
+  $("shortcut-hint").textContent = status;
+  $("continuation-status").textContent = status ? status + "。可核对新结果。" : "";
 }
 function setBusy(value) {
   busy = value || materialLoading;
@@ -160,6 +165,7 @@ function setBusy(value) {
   serviceStatus();
   $("analysis-result").setAttribute("aria-busy", String(busy));
   window.LabConversation.configureMaterials($("material-list"), {busy});
+  window.LabConversation.configureMaterials($("submitted-material-list"), {busy});
   for (const control of document.querySelectorAll(".interaction-actions button,.chat-shortcuts button,.request button,.request textarea,.chat-retry,.operation-analyze")) control.disabled = busy || legacySession;
   syncContinuation();
   syncWorkspaceLayout();
@@ -168,7 +174,6 @@ function setBusy(value) {
 function materialChanged(detail) {
   window.LabWorkspace.changed();
   message(detail || (sessionId ? "材料已更新，点击“核对新结果”继续当前排查。" : "材料已添加，可以开始诊断。"));
-  if (sessionId) { materialsPending = true; $("result-state").textContent = "材料已更新 · 下方为上一次分析"; }
   syncContinuation();
   syncComposerSend();
 }
@@ -192,18 +197,39 @@ function commandOutputMaterials() {
   }
   return entries;
 }
-function renderMaterials() {
+function groupMaterials(outputs) {
+  const configs = submittedMaterials.configs || {};
+  const outputKey = output => JSON.stringify([output.device, output.command, output.text]);
+  const previousOutputs = (submittedMaterials.command_outputs || []).filter(Boolean).map(outputKey);
+  const pending = [], submitted = [];
+  const changes = {added:0, updated:0, removed:0};
+  for (const [name, text] of materials) {
+    const screenshot = [...screenshots.values()].find(item => item.material_name === name);
+    const item = {name, text, screenshot:screenshot ? {name:screenshot.name, imageUrl:mediaUrl(screenshot.image_url)} : undefined};
+    if (Object.hasOwn(configs, name)) {
+      if (configs[name] === text) submitted.push(item);
+      else { pending.push(item); changes.updated++; }
+    } else { pending.push(item); changes.added++; }
+  }
+  for (const item of outputs) {
+    const saved = previousOutputs.indexOf(outputKey(commandOutputs[item.index]));
+    if (saved === -1) { pending.push(item); changes.added++; }
+    else { previousOutputs.splice(saved, 1); submitted.push(item); }
+  }
+  changes.removed = Object.keys(configs).filter(name => !materials.has(name)).length + previousOutputs.length;
+  return {pending, submitted, changes};
+}
+function renderMaterials(refreshTopology = true) {
+  const outputs = commandOutputMaterials();
+  const {pending, submitted, changes} = groupMaterials(outputs);
+  materialChanges = changes;
   syncWorkspaceLayout();
   syncComposerSend();
-  const outputs = commandOutputMaterials();
-  const count = materials.size + outputs.length;
+  syncContinuation();
   $("material-source").hidden = evidenceKind !== "demo";
-  $("material-count").textContent = count ? "已添加 " + count + " 份" : "";
-  window.LabConversation.renderMaterials($("material-list"), {
-    materials:[...materials].map(([name, text]) => {
-      const screenshot = [...screenshots.values()].find(item => item.material_name === name);
-      return {name, text, screenshot:screenshot ? {name:screenshot.name, imageUrl:mediaUrl(screenshot.image_url)} : undefined};
-    }).concat(outputs), busy, scope:materialScope,
+  $("material-count").textContent = pending.length ? "待提交 " + pending.length + " 份" : "";
+  $("manage-submitted-materials").hidden = !submitted.length;
+  const options = {busy, scope:materialScope,
     onRemove:name => {
       if (busy) return;
       const output = outputs.find(item => item.name === name);
@@ -211,15 +237,21 @@ function renderMaterials() {
       else materials.delete(name);
       window.LabWorkspace.removeTopologyImage(name);
       for (const collection of [recordings, screenshots]) for (const [id, media] of collection) if (media.material_name === name) collection.delete(id);
-      renderRecordingChoices(); renderMaterials(); materialChanged(); previewOperations();
+      renderRecordingChoices(); renderMaterials();
+      if ($("manage-submitted-materials").hidden && $("submitted-material-dialog").open) $("submitted-material-dialog").close();
+      materialChanged("已移除材料。"); previewOperations();
     },
     onSave:(name, text) => {
       if (busy) return;
-      materials.set(name, text); renderMaterials(); materialChanged("识别文字已更新，下一轮诊断会使用修正后的内容。"); previewOperations();
+      materials.set(name, text); renderMaterials();
+      if ($("submitted-material-dialog").open) $("submitted-material-dialog").close();
+      materialChanged("识别文字已更新，下一轮诊断会使用修正后的内容。"); previewOperations();
     },
     onScreenshot:name => showScreenshot([...screenshots.values()].find(item => item.material_name === name))
-  });
-  window.LabWorkspace.preview();
+  };
+  window.LabConversation.renderMaterials($("material-list"), {...options, materials:pending});
+  window.LabConversation.renderMaterials($("submitted-material-list"), {...options, materials:submitted});
+  if (refreshTopology) window.LabWorkspace.preview();
 }
 function locateCitation(citation) {
   if (citation.source_id.startsWith("message:")) {
@@ -251,7 +283,11 @@ function locateCitation(citation) {
   if (text === undefined || text.split(/\r?\n/)[line - 1] !== citation.quote) return message(changed, true);
   const screenshot = [...screenshots.values()].find(item => item.material_name === name);
   if (screenshot) { showScreenshot(screenshot, citation); return; }
-  window.LabConversation.locateMaterial($("material-list"), name, line, citation.quote);
+  if (!window.LabConversation.locateMaterial($("material-list"), name, line, citation.quote)) {
+    const dialog = $("submitted-material-dialog");
+    if (!dialog.open) dialog.showModal();
+    window.LabConversation.locateMaterial($("submitted-material-list"), name, line, citation.quote);
+  }
   message("已定位 " + name + " 第" + line + "行。");
 }
 
@@ -766,7 +802,7 @@ async function performInteraction(type, text) {
     if (type === "ask" && window.LabConversation.getDraft($("conversation-composer")).trim() === text) window.LabConversation.setDraft($("conversation-composer"), "");
     const result = await diagnose(input);
     if (activeRequest !== request) return;
-    showResult(result);
+    showResult(result, input);
     if (result.llm?.status === "cancelled") finishRequest("cancelled", result.llm.message);
     else if (result.llm?.status === "ok") {
       finishRequest("success", {ask:"回复已生成，已显示在对话末尾。", repair:"修改步骤已生成。", update:"补充材料已处理，诊断已更新。", verify:"本轮复测核对完成，结果已更新。"}[type]);
@@ -858,16 +894,20 @@ function renderGoalsAndPlan(analysis, status) {
   }
   container.append(details);
 }
-function showResult(result) {
-  for (const [name, text] of Object.entries(result.collected_materials || {})) materials.set(name, text);
-  if (Object.keys(result.collected_materials || {}).length) renderMaterials();
+function showResult(result, input, restoring = false) {
+  const collected = result.collected_materials || {};
+  if (!restoring) for (const [name, text] of Object.entries(collected)) materials.set(name, text);
+  if (restoring || result.llm?.status === "ok") {
+    submittedMaterials = {configs:{...input.configs, ...collected}, command_outputs:input.command_outputs};
+    if (!restoring) roomNeedsReview = false;
+  }
   window.LabLearning?.show(result);
-  materialsPending = result.llm?.status !== "ok";
   $("analysis-details").hidden = false;
   window.LabPersonal.setResult(result);
   $("memory-used").hidden = !result.memory_used?.length;
   $("memory-used").textContent = "本轮参考记忆：" + (result.memory_used || []).map(item => item.title).join("、");
   sessionId = result.session_id;
+  renderMaterials(!restoring && Object.keys(collected).length > 0);
   window.LabHistory.activate(sessionId);
   window.LabHistory.refresh();
   window.history.replaceState(null, "", window.LabWorkspace.sessionUrl(sessionId));
@@ -946,92 +986,21 @@ function showResult(result) {
     }
     $("references").append(reference);
   }
-  updateSessionOverview(result, analysis, requests);
+  updateSessionOverview(result, analysis);
 }
 
-function updateSessionOverview(result, analysis, requests) {
+function updateSessionOverview(result, analysis) {
   const bar = $("session-overview");
-  if (!bar) return;
   const checks = analysis.goal_assessment?.checks || [];
-  const passedCount = checks.filter(check => check.status === "passed").length;
-  const ok = result.llm?.status === "ok";
-  const cancelled = result.llm?.status === "cancelled";
-  const stageLabel = cancelled ? "已停止" : !ok ? "未完成" :
-    ["verified_from_observations", "resolved_by_user_report"].includes(result.status) ? "排查已达标" :
-    result.status === "comparison_complete" ? "对照完成" :
-    analysis.outcome === "ready_for_retest" ? "待修改与复测" : "持续排查中";
-  const stageKind = cancelled ? "cancelled" : !ok ? "error" :
-    ["verified_from_observations", "resolved_by_user_report", "comparison_complete"].includes(result.status) ? "passed" : "active";
-
-  bar.replaceChildren();
-  const top = element("div", undefined, "overview-top");
-  const stageChip = element("span", stageLabel, "overview-chip is-" + stageKind);
-  top.append(stageChip);
-
-  if (checks.length) {
-    const goalsBtn = element("button", `实验目标 ${passedCount}/${checks.length}`, "overview-pill" + (passedCount === checks.length ? " is-passed" : ""));
-    goalsBtn.type = "button";
-    goalsBtn.addEventListener("click", () => {
-      $("analysis-details").open = true;
-      $("goals-section").scrollIntoView({behavior:"smooth", block:"nearest"});
-    });
-    top.append(goalsBtn);
-  }
-
-  if (requests.length) {
-    const reqBtn = element("button", `待补 ${requests.length} 项材料`, "overview-pill is-warn");
-    reqBtn.type = "button";
-    reqBtn.addEventListener("click", () => {
-      $("analysis-details").open = true;
-      $("requests-section").scrollIntoView({behavior:"smooth", block:"nearest"});
-    });
-    top.append(reqBtn);
-  }
-
-  if (analysis.steps?.length) {
-    const stepBtn = element("button", `${analysis.steps.length} 步建议操作`, "overview-pill");
-    stepBtn.type = "button";
-    stepBtn.addEventListener("click", () => {
-      $("analysis-details").open = true;
-      $("steps-section").scrollIntoView({behavior:"smooth", block:"nearest"});
-    });
-    top.append(stepBtn);
-  }
-
-  const tools = result.llm?.tool_trace || [];
-  const mcpTools = tools.filter(item => String(item.tool || "").startsWith("lab_"));
-  const hasMcpCapture = mcpTools.length > 0 || Object.keys(result.collected_materials || {}).length > 0;
-  if (tools.length || hasMcpCapture) {
-    const toolLabel = hasMcpCapture ? `MCP 实时取证 · ${tools.length} 次工具` : `Agent 工具 · ${tools.length} 次`;
-    const toolBtn = element("button", toolLabel, "overview-pill" + (hasMcpCapture ? " is-passed" : ""));
-    toolBtn.type = "button";
-    toolBtn.addEventListener("click", () => {
-      $("analysis-details").open = true;
-      $("tools-section").open = true;
-      $("tools-section").scrollIntoView({behavior:"smooth", block:"nearest"});
-    });
-    top.append(toolBtn);
-  }
-
-  const actions = element("div", undefined, "overview-actions");
-  if (sessionId) {
-    const sourceBtn = element("button", "原文快照", "text-button overview-source-btn");
-    sourceBtn.type = "button";
-    sourceBtn.addEventListener("click", () => window.LabHistory.openLatestMaterials?.());
-    actions.append(sourceBtn);
-  }
-  const detailToggle = element("button", $("analysis-details").open ? "收起依据面板" : "目标与依据", "text-button overview-detail-toggle");
-  detailToggle.type = "button";
-  detailToggle.id = "overview-detail-toggle";
-  detailToggle.addEventListener("click", () => {
-    const details = $("analysis-details");
-    details.open = !details.open;
-    detailToggle.textContent = details.open ? "收起依据面板" : "目标与依据";
-    if (details.open) details.scrollIntoView({behavior:"smooth", block:"nearest"});
-  });
-  actions.append(detailToggle);
-  top.append(actions);
-  bar.append(top);
+  const passed = checks.filter(check => check.status === "passed").length;
+  const status = result.llm?.status;
+  const complete = ["verified_from_observations", "resolved_by_user_report", "comparison_complete"].includes(result.status);
+  const label = status === "cancelled" ? "已停止" : status !== "ok" ? "未完成" :
+    result.status === "comparison_complete" ? "对照完成" : complete ? "已达标" :
+    analysis.outcome === "ready_for_retest" ? "待复测" : "排查中";
+  const kind = status === "cancelled" ? "cancelled" : status !== "ok" ? "error" : complete ? "passed" : "active";
+  const summary = checks.length ? label + ` · 目标 ${passed}/${checks.length}` : label;
+  bar.replaceChildren(element("span", summary, "overview-chip is-" + kind));
   bar.hidden = false;
 }
 
@@ -1104,6 +1073,11 @@ $("choose-files").addEventListener("click", () => {
   $("attachment-menu").hidePopover();
   $("material-files").click();
 });
+$("manage-submitted-materials").addEventListener("click", () => {
+  $("attachment-menu").hidePopover();
+  $("submitted-material-dialog").showModal();
+});
+$("close-submitted-materials").addEventListener("click", () => $("submitted-material-dialog").close());
 $("material-files").addEventListener("change", async event => { await addFiles(event.target.files); event.target.value = ""; });
 $("drop-zone").addEventListener("paste", async event => {
   const images = [...(event.clipboardData?.items || [])].filter(item => item.kind === "file" && item.type.startsWith("image/"));
@@ -1145,7 +1119,7 @@ async function submitAnalysis(topologyReviewed = false) {
     const input = requestPayload(); request = beginRequest("analyze", input.question);
     const result = await diagnose(input);
     if (activeRequest !== request) return;
-    showResult(result);
+    showResult(result, input);
     finishRequest(result.llm?.status === "cancelled" ? "cancelled" : result.llm?.status === "ok" ? "success" : "error", result.llm?.status === "ok" ? "诊断完成，结果已显示并保存。" : (result.llm?.message || "本次诊断未完成。") + " 材料已保留，可以再次提交。");
   } catch (error) {
     if (request && activeRequest !== request) return;
@@ -1166,10 +1140,6 @@ for (const button of document.querySelectorAll("[data-intent]")) button.addEvent
   performInteraction(button.dataset.intent, text);
 });
 $("chat-new-reply").addEventListener("click", showLatestReply);
-$("analysis-details").addEventListener("toggle", () => {
-  const toggle = $("overview-detail-toggle");
-  if (toggle) toggle.textContent = $("analysis-details").open ? "收起依据面板" : "目标与依据";
-});
 window.addEventListener("scroll", () => {
   const newReply = $("chat-new-reply");
   if (!newReply.hidden && !$("diagnosis-panel").hidden && nearConversationEnd()) newReply.hidden = true;
@@ -1185,7 +1155,8 @@ $("new-diagnosis").addEventListener("click", () => {
   window.LabHistory.activate(null); window.LabHistory.setSnapshot(null);
   $("analysis-details").open = false;
   restoreSubmittedMaterials({}); sessionId = null; evidenceKind = "user_submitted"; knowledgeScope = "default"; demoActive = false;
-  materialsPending = false;
+  submittedMaterials = {}; roomNeedsReview = false;
+  $("submitted-material-dialog").close();
   recordings.clear(); screenshots.clear(); renderRecordingChoices(); renderOperationHistory({}); renderRepairComparisons([]);
   $("demo-case").value = "network_access";
   $("demo-status").textContent = "先带入故障材料，再点击“开始诊断”。";
@@ -1250,7 +1221,7 @@ async function restoreTask() {
   try {
     const result = await window.LabTasks.watch(task.id, request, task);
     if (activeRequest !== request) return true;
-    showResult(result);
+    showResult(result, task.input);
     finishRequest(result.llm?.status === "cancelled" ? "cancelled" : result.llm?.status === "ok" ? "success" : "error",
       result.llm?.message || "已恢复本轮结果，未重新发起检查。");
   } catch (error) {
@@ -1321,7 +1292,7 @@ async function start() {
     window.LabWorkspace.preview();
     legacySession = latest.input.diagnostic_mode !== "open_network";
     window.LabHistory.setSnapshot(saved);
-    showResult({...latest.result, dialogue:saved.dialogue, session_id:savedSession}); setBusy(false);
+    showResult({...latest.result, dialogue:saved.dialogue, session_id:savedSession}, latest.input, true); setBusy(false);
     message(legacySession ? "已打开早期规则诊断记录。可查看对话与报告，点击“新对话”开始新的排查。" : "已恢复完整对话，可以继续交流或补充材料。");
     if (matchMedia("(max-width:1100px)").matches) $("dialogue-section").scrollIntoView({block:"start"});
   }
@@ -1360,17 +1331,20 @@ window.LabWorkspace.init({api, element, message, materials, recordings, screensh
     if (!isCurrent()) return;
     renderMaterials(); renderRecordingChoices();
     if (!room.session) {
-      sessionId = null; window.LabHistory.activate(null); window.LabHistory.setSnapshot(null);
-    window.LabConversation.clear($("conversation")); window.LabConversation.setDraft($("conversation-composer"), "");
+      sessionId = null; submittedMaterials = {}; roomNeedsReview = false;
+      renderMaterials(); window.LabHistory.activate(null); window.LabHistory.setSnapshot(null);
+      $("session-overview").hidden = true;
+      window.LabConversation.clear($("conversation")); window.LabConversation.setDraft($("conversation-composer"), "");
       $("analysis-result").hidden = true; $("empty-result").hidden = false; $("save-report").hidden = true;
       setBusy(false); return;
     }
     const saved = await api("/api/sessions/" + room.session.session_id);
     if (!isCurrent()) return;
-    knowledgeScope = saved.attempts.at(-1).input.knowledge_scope || "default";
+    const latest = saved.attempts.at(-1);
+    knowledgeScope = latest.input.knowledge_scope || "default";
     legacySession = false; window.LabHistory.setSnapshot(saved);
-    showResult({...saved.attempts.at(-1).result, dialogue:saved.dialogue, session_id:room.session.session_id}); setBusy(false);
-    if (room.session.revision !== room.revision) { materialsPending = true; $("result-state").textContent = "队友已补充材料 · 下方为上一次分析"; syncContinuation(); }
+    roomNeedsReview = room.session.revision !== room.revision;
+    showResult({...latest.result, dialogue:saved.dialogue, session_id:room.session.session_id}, latest.input, true); setBusy(false);
   },
   locate:locateCitation,
   imageUrl:mediaUrl,

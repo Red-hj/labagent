@@ -91,21 +91,13 @@ interface ConversationProps {
   onMaterials: OpenMaterials;
 }
 
-function Evidence({turn, onMaterials, defaultOpen}: {turn: Turn; onMaterials: OpenMaterials; defaultOpen?: boolean}) {
+function Evidence({turn, onMaterials}: {turn: Turn; onMaterials: OpenMaterials}) {
   if (!turn.attempt) return null;
-  const citationCount = turn.evidence?.length || 0;
-  return <details className="chat-evidence" open={defaultOpen || undefined}>
-    <summary>
-      <span className="chat-evidence-title">本轮材料与依据{citationCount > 0 ? ` · ${citationCount}处原文引用` : ""}{turn.material_changes?.changed && ` · ${turn.material_changes.items.length}份材料有变化`}</span>
-    </summary>
+  return <details className="chat-evidence">
+    <summary>查看依据</summary>
     <div className="chat-evidence-body">
-      <div className="evidence-actions">
-        {turn.summary && turn.summary !== turn.assistant && <p className="evidence-summary">{turn.summary}</p>}
-        <button type="button" className="evidence-open-btn" onClick={() => onMaterials(turn)}>查看当时提交的材料</button>
-      </div>
       {turn.material_changes?.changed && (
         <section className="diff-section" aria-label="本轮材料变化">
-          <p className="diff-note">与上一轮提交的材料对照，继续结合实际输出核对实验目标。</p>
           {turn.material_changes!.items.map(change => <div key={change.material} className="diff-card">
             <p className="diff-header">
               <strong>{change.material}</strong>
@@ -117,7 +109,7 @@ function Evidence({turn, onMaterials, defaultOpen}: {turn: Turn; onMaterials: Op
               <span key={rowIndex} className={"diff-line is-" + row.kind}>
                 {`${row.kind === "added" ? "+" : "-"} ${row.kind === "added" ? "新" : "旧"}第${row.line}行：${row.text}`}
               </span>)}</pre>}
-            {change.truncated && <p className="diff-truncated">仅展示部分变化，可查看本轮材料或上一轮材料的完整内容。</p>}
+            {change.truncated && <p className="diff-truncated">可在各轮的提交记录中查看完整内容。</p>}
           </div>)}
         </section>
       )}
@@ -128,15 +120,14 @@ function Evidence({turn, onMaterials, defaultOpen}: {turn: Turn; onMaterials: Op
           <code className="citation-quote">{citation.quote}</code>
         </button>)}
       </div>}
+      <button type="button" className="evidence-open-btn" onClick={() => onMaterials(turn)}>查看提交记录</button>
     </div>
   </details>;
 }
 
-function TurnView({turn, onMaterials, isLatest}: {turn: Turn; onMaterials: OpenMaterials; isLatest?: boolean}) {
+function TurnView({turn, onMaterials}: {turn: Turn; onMaterials: OpenMaterials}) {
   const cancelled = turn.model_status === "cancelled";
   const failed = Boolean(turn.model_status && !["ok", "cancelled"].includes(turn.model_status));
-  const names = turn.material_names || [];
-  const openEvidence = Boolean(isLatest && !failed && !cancelled && turn.material_changes?.changed);
   const guided = !failed && !cancelled ? parseGuidedTurn(turn) : null;
   const visibleSteps = guided ? [] : filterDuplicateSteps(turn.assistant, turn.steps);
   const badge = !failed && !cancelled ? intentBadgeLabel(turn) : null;
@@ -150,7 +141,6 @@ function TurnView({turn, onMaterials, isLatest}: {turn: Turn; onMaterials: OpenM
         </time>}
       </p>
       <div className="chat-body">{turn.user}</div>
-      {names.length > 0 && <div className="chat-materials">材料：{names.slice(0, 2).join("、")}{names.length > 2 ? ` 等 ${names.length} 份` : ""}</div>}
     </div>
     <div className="chat-message chat-assistant">
       <div className="chat-assistant-head">
@@ -196,13 +186,13 @@ function TurnView({turn, onMaterials, isLatest}: {turn: Turn; onMaterials: OpenM
           })}
         </ol>
       </section>}
-      <Evidence turn={turn} onMaterials={onMaterials} defaultOpen={openEvidence}/>
+      <Evidence turn={turn} onMaterials={onMaterials}/>
     </div>
   </div>;
 }
 
 export const SavedConversation = memo(function SavedConversation({turns, onMaterials}: ConversationProps) {
-  return <>{turns.map((turn, index) => <TurnView key={turn.attempt ?? index} turn={turn} onMaterials={onMaterials} isLatest={index === turns.length - 1}/>)}</>;
+  return <>{turns.map((turn, index) => <TurnView key={turn.attempt ?? index} turn={turn} onMaterials={onMaterials}/>)}</>;
 });
 
 interface MountedConversation extends ConversationProps {

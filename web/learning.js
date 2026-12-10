@@ -5,6 +5,7 @@ window.LabLearning = (() => {
   let active = false, unlocked = false, level = 1, callbacks = null, accessEpoch = 0;
   function note(text, error = false) {
     get("learning-note").textContent = text;
+    get("learning-note").hidden = false;
     get("learning-note").classList.toggle("error", error);
   }
   function updateLevel() {
@@ -36,7 +37,7 @@ window.LabLearning = (() => {
       get("learning-unlock").hidden = !data.can_unlock;
       if (active) {
         document.querySelectorAll('.interaction-actions [data-intent="repair"]').forEach(button => { button.textContent = "引导我做下一步"; });
-        note("先给一小步提示，操作后把观察结果发回来；还不懂时可以继续拆解。");
+        get("learning-level").title = "操作后发回观察结果，需要时可以拆解当前步骤。";
       }
     } catch (_) { return; }
     get("learning-level").addEventListener("change", updateLevel);

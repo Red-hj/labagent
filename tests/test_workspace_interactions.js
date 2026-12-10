@@ -251,19 +251,26 @@ async function sameNameReplayChecks() {
 
 async function commandOutputChecks() {
   const nodes = new Map(), notes = [], locations = [];
-  let rendered, submitted;
+  let submitted;
+  const views = new Map();
   const $ = id => {
-    if (!nodes.has(id)) nodes.set(id,{value:"",focus(){},scrollIntoView(){},setSelectionRange(start,end){this.selection=[start,end];}});
+    if (!nodes.has(id)) nodes.set(id,{id,value:"",dataset:{},classList:{toggle(){}},focus(){},scrollIntoView(){},
+      showModal(){this.open=true;},close(){this.open=false;},setSelectionRange(start,end){this.selection=[start,end];}});
     return nodes.get(id);
   };
   const context = vm.createContext({$, materials:new Map(), commandOutputs:[], experimentInputs:{}, screenshots:new Map(), recordings:new Map(),
+    submittedMaterials:{}, materialChanges:{}, roomNeedsReview:false,
     materialScope:0, sessionId:"saved-session", legacySession:false, busy:false, evidenceKind:"user_submitted", knowledgeScope:"default",
     defaultQuestion:"default",activeRequest:{},syncWorkspaceLayout(){},syncComposerSend(){},renderRecordingChoices(){},previewOperations(){},materialChanged(){},
     message:(text,error)=>notes.push({text,error}), window:{
       LabWorkspace:{preview(){},removeTopologyImage(){},prepareDiagnosis:async()=>{}}, LabTasks:{run:async input=>{submitted=input;return {llm:{status:"ok"}};}},
-      LabConversation:{renderMaterials:(element,props)=>{rendered=props;},locateMaterial:(element,name,line,quote)=>locations.push({name,line,quote})}
+      LabConversation:{renderMaterials:(element,props)=>views.set(element.id,props),locateMaterial:(element,name,line,quote)=>{
+        if (!views.get(element.id).materials.some(item=>item.name===name)) return false;
+        locations.push({name,line,quote,view:element.id}); return true;
+      }}
     }});
   vm.runInContext(part("function restoreSubmittedMaterials(","function showScreenshot("),context);
+  vm.runInContext(part("function syncContinuation(","function setBusy("),context);
   vm.runInContext(part("function requestPayload(","async function previewOperations("),context);
   vm.runInContext(part("async function diagnose(","function syncWorkspaceLayout("),context);
 
@@ -276,23 +283,34 @@ async function commandOutputChecks() {
   };
   context.saved = saved;
   $("problem").value = "  核对 R1\n邻居必须达到 Full。  ";
-  vm.runInContext("restoreSubmittedMaterials(saved); renderMaterials();",context);
+  vm.runInContext("restoreSubmittedMaterials(saved); submittedMaterials = saved; renderMaterials();",context);
   const input = JSON.parse(JSON.stringify(vm.runInContext("requestPayload()",context)));
   assert.deepEqual(input.configs,saved.configs);
   assert.deepEqual(input.command_outputs,saved.command_outputs);
   assert.deepEqual(input.topology,saved.topology);
   assert.deepEqual(input.requirements,saved.requirements);
-  assert.deepEqual([...rendered.materials].map(entry=>entry.name),["R1-输出1.log","R1-输出1-2.log","R1-输出2.log"]);
+  assert.deepEqual([...views.get("material-list").materials],[]);
+  assert.deepEqual([...views.get("submitted-material-list").materials].map(entry=>entry.name),
+    ["R1-输出1.log","R1-输出1-2.log","R1-输出2.log"]);
+  assert.equal($("shortcut-hint").hidden,true);
 
   vm.runInContext('locateCitation({source_id:"output:1",device:"R1",line:2,quote:"actual OSPF route"});',context);
-  assert.deepEqual(locations.at(-1),{name:"R1-输出1-2.log",line:3,quote:"actual OSPF route"});
+  assert.deepEqual(locations.at(-1),{name:"R1-输出1-2.log",line:3,quote:"actual OSPF route",view:"submitted-material-list"});
+  assert.equal($("submitted-material-dialog").open,true);
   vm.runInContext('locateCitation({source_id:"output:2",device:"R1",line:2,quote:"wrong line"});',context);
   assert.equal(notes.at(-1).error,true);
   vm.runInContext('locateCitation({source_id:"question:initial",device:"实验问题与要求",line:2,quote:"邻居必须达到 Full。"});',context);
   assert.equal($("problem").value.slice(...$("problem").selection),"邻居必须达到 Full。");
 
-  rendered.onRemove("R1-输出1-2.log");
+  views.get("submitted-material-list").onRemove("R1-输出1-2.log");
   assert.equal(context.materials.get("R1-输出1.log"),"user material");
+  assert.equal($("shortcut-hint").textContent,"移除 1 份");
+  assert.deepEqual([...views.get("material-list").materials],[]);
+  vm.runInContext('materials.set("R1-输出1.log", "edited"); materials.set("fresh.log", "new output"); renderMaterials();',context);
+  assert.equal($("shortcut-hint").textContent,"新增 1 份 · 更新 1 份 · 移除 1 份");
+  assert.deepEqual([...views.get("material-list").materials].map(entry=>entry.name),["R1-输出1.log","fresh.log"]);
+  vm.runInContext('materials.set("R1-输出1.log", "user material"); materials.delete("fresh.log"); renderMaterials();',context);
+  assert.equal($("shortcut-hint").textContent,"移除 1 份","reverting drafts clears the new-material state");
   vm.runInContext('locateCitation({source_id:"output:2",device:"R1",line:2,quote:"2.2.2.2 Full"});',context);
   assert.equal(locations.at(-1).name,"R1-输出2.log","previous result must retain its original output numbering");
   await vm.runInContext("diagnose(requestPayload())",context);
