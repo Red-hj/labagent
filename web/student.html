@@ -66,13 +66,14 @@
     <section id="collaboration" class="card collaboration" aria-label="协作排障室" hidden></section>
     <section id="network-map" class="card network-map" aria-label="实验拓扑" hidden></section>
     <div id="diagnosis-workspace" class="workspace is-start">
-      <div class="start-intro"><p class="start-eyebrow">实验排障与证据核验</p><h1>上传配置、终端输出或描述实验现象</h1></div>
+      <div class="start-intro"><h1 lang="en">How can I help you?</h1></div>
       <section class="card result-card" aria-labelledby="result-heading">
         <div class="result-toolbar">
           <h2 id="result-heading" class="sr-only">诊断与交流</h2>
           <div class="result-nav" role="tablist" aria-label="排查结果"><button id="diagnosis-tab" role="tab" aria-selected="true" aria-controls="diagnosis-panel">排障过程</button><button id="evidence-tab" role="tab" aria-selected="false" aria-controls="evidence-panel">操作与回放<span id="evidence-count" class="nav-count" hidden></span></button></div>
           <div class="result-toolbar-meta">
-            <span id="conversation-count" class="conversation-count">保留本次排查上下文</span>
+            <span id="conversation-count" class="sr-only"></span>
+            <div id="session-overview" class="session-overview" hidden></div>
             <button id="save-report" class="report-button" type="button" hidden>保存实验报告</button>
           </div>
         </div>
@@ -105,16 +106,15 @@
         <div id="diagnosis-panel" role="tabpanel" aria-labelledby="diagnosis-tab">
         <section id="learning-panel" class="learning-panel" aria-label="实验逐步引导" hidden>
           <div class="learning-controls"><label for="learning-level">本轮帮助程度</label><select id="learning-level"><option value="1">先给我一个提示</option><option value="2">这一步再具体一点</option><option id="learning-solution-option" value="3" disabled>当前步骤解答（需授权）</option></select></div>
-          <p id="learning-note" class="section-note" role="status"></p>
+          <p id="learning-note" class="section-note" role="status" hidden></p>
           <div class="learning-actions"><button id="learning-smaller" type="button" class="secondary-button">我还不会</button><button id="learning-more" type="button" class="secondary-button">再具体一点</button><button id="learning-check" type="button" class="secondary-button">核对这一步</button></div>
           <details id="learning-unlock" hidden><summary>老师已允许查看解答</summary><form id="learning-unlock-form"><label for="learning-code">解答授权码</label><input id="learning-code" type="password" autocomplete="off" maxlength="128" required><button id="learning-unlock-button" type="submit" class="secondary-button">验证权限</button></form></details>
         </section>
         <section id="learning-current" class="learning-current" hidden aria-label="当前实验步骤"><h3 id="learning-current-title"></h3><p id="learning-current-observation"></p><p id="learning-current-question"></p></section>
         <div id="empty-result" class="empty-result"><span class="empty-symbol" aria-hidden="true">⌁</span><h3>准备好材料，就可以开始。</h3><p>这里会显示问题原因、材料依据和下一步操作。</p><div class="flow"><span>提供材料</span><b>→</b><span>分析问题</span><b>→</b><span>补充验证</span></div></div>
         <div id="analysis-result" hidden>
-          <div id="session-overview" class="session-overview" hidden></div>
           <section id="dialogue-section" class="dialogue-section"><div class="dialogue-heading sr-only"><h3>对话记录</h3></div><div id="conversation" class="conversation" aria-live="polite" aria-label="完整对话记录"></div></section>
-          <details id="analysis-details" class="analysis-details"><summary><span>实验目标与诊断依据</span></summary>
+          <details id="analysis-details" class="analysis-details"><summary>实验详情</summary>
           <div class="analysis-details-body">
             <ol id="diagnosis-progress" class="diagnosis-progress" aria-label="排查进度"><li>材料</li><li>分析</li><li>修改</li><li>复测</li></ol>
             <div class="analysis-summary"><span id="result-state" class="eyebrow">本次分析</span><p id="analysis-summary"></p><p id="memory-used" class="section-note" hidden></p></div>
@@ -139,7 +139,7 @@
             <button id="verify-latest" type="button" class="secondary-button shortcut-verify" data-intent="verify">核对新结果 →</button>
             <div class="interaction-actions"><button type="button" data-intent="ask">解释原因</button><button type="button" data-intent="repair">修改步骤</button></div>
           </div>
-          <span id="shortcut-hint">修改后补充输出并核对新结果</span>
+          <span id="shortcut-hint" hidden></span>
         </div>
         <div id="drop-zone" class="omni-composer">
           <div id="device-context" class="device-context" role="status" hidden></div>
@@ -150,6 +150,7 @@
               <div id="attachment-menu" class="attachment-menu" popover>
                 <button id="choose-files" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 21h12a1 1 0 0 0 1-1V9l-6-6H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1Zm7-18v6h6m-7 9v-6m-2 2 2-2 2 2"/></svg>上传拓扑、配置、日志或截图</button>
                 <button id="open-knowledge" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a1 1 0 0 1 1-1h5l2 2h8a1 1 0 0 1 1 1v2M3 8v11h16l3-9H6l-3 9"/></svg>从资料库选择</button>
+                <button id="manage-submitted-materials" type="button" aria-haspopup="dialog" aria-controls="submitted-material-dialog" hidden>管理已提交材料</button>
               </div>
               <input id="material-files" type="file" multiple accept=".topo,.png,.jpg,.jpeg,.webp,.txt,.cfg,.conf,.log,.md,.json,.mp4,.webm,.mov,.mkv" hidden>
             </div>
@@ -248,7 +249,8 @@
     <div id="lab-connection-view"></div>
   </dialog>
   <dialog id="delete-session-dialog" class="delete-session-dialog" aria-labelledby="delete-session-title" aria-describedby="delete-session-note"><h3 id="delete-session-title">删除这次对话？</h3><p id="delete-session-note"></p><p id="delete-session-error" role="alert"></p><div class="delete-session-actions"><button id="cancel-delete-session" class="secondary-button" type="button" autofocus>取消</button><button id="confirm-delete-session" class="danger-button" type="button">删除对话</button></div></dialog>
-  <dialog id="history-material-dialog" class="history-material-dialog" aria-labelledby="history-material-title"><div class="dialogue-heading"><h3 id="history-material-title">本轮材料与依据</h3><button id="close-history-materials" class="secondary-button" type="button">关闭</button></div><p id="history-material-note" class="section-note"></p><div id="history-material-content"></div></dialog>
+  <dialog id="submitted-material-dialog" class="history-material-dialog" aria-labelledby="submitted-material-title"><div class="dialogue-heading"><h3 id="submitted-material-title">已提交材料</h3><button id="close-submitted-materials" class="secondary-button" type="button">关闭</button></div><div id="submitted-material-list" class="material-list"></div></dialog>
+  <dialog id="history-material-dialog" class="history-material-dialog" aria-labelledby="history-material-title"><div class="dialogue-heading"><h3 id="history-material-title">提交记录</h3><button id="close-history-materials" class="secondary-button" type="button">关闭</button></div><p id="history-material-note" class="section-note"></p><div id="history-material-content"></div></dialog>
   <dialog id="screenshot-dialog" class="screenshot-dialog" aria-labelledby="screenshot-title"><div class="dialogue-heading"><h3 id="screenshot-title">截图原文</h3><button id="close-screenshot" class="secondary-button">关闭</button></div><p id="screenshot-location" class="section-note"></p><div class="screenshot-canvas"><svg id="screenshot-svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="诊断截图与引用位置"><image id="screenshot-image"></image><rect id="screenshot-highlight" hidden></rect></svg></div><a id="open-screenshot" target="_blank" rel="noopener">打开完整尺寸图片 ↗</a></dialog>
   <div id="feedback-toast" class="feedback-toast" role="status" aria-live="polite" hidden><span id="feedback-toast-text"></span><button id="close-feedback" type="button" aria-label="关闭提示">×</button></div><script src="/network-room.js"></script><script src="/react-conversation.js"></script><script src="/session-history.js"></script><script src="/course-knowledge.js"></script><script src="/personal-memory.js"></script><script src="/devices.js"></script><script src="/learning.js"></script><script src="/execution-state.js"></script><script src="/task-control.js"></script><script src="/student.js"></script>
   <script src="/ambient-network.js"></script>

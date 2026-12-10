@@ -134,7 +134,7 @@ window.LabHistory = (() => {
   async function showMaterials(turn, citation) {
     const id = current, mine = ++materialToken;
     const dialog = $("history-material-dialog"), content = $("history-material-content");
-    $("history-material-title").textContent = `第 ${turn.attempt} 轮材料与依据`;
+    $("history-material-title").textContent = `第 ${turn.attempt} 轮提交记录`;
     $("history-material-note").textContent = "正在读取本轮保存的材料…"; content.replaceChildren();
     if (!dialog.open) dialog.showModal();
     try {
@@ -143,7 +143,7 @@ window.LabHistory = (() => {
       const attempt = snapshot.attempts[turn.attempt - 1];
       if (!attempt) throw new Error("这轮记录暂时无法读取，请刷新后重试。");
       const configs = attempt.input.configs || {};
-      $("history-material-note").textContent = "这是当时提交的材料快照；当前排查继续使用最新一轮材料。";
+      $("history-material-note").textContent = "";
       if (citation) content.append(c.element("p", `${citation.device || "材料依据"} · 第 ${citation.line} 行：${citation.quote}`, "section-note"));
       for (const [name, text] of Object.entries(configs)) {
         const details = c.element("details"); details.append(c.element("summary", name));
@@ -207,9 +207,5 @@ window.LabHistory = (() => {
       }
     });
   }
-  function openLatestMaterials(citation) {
-    const turn = snapshot?.dialogue?.at(-1) || {attempt: snapshot?.attempts?.length || 1};
-    return showMaterials(turn, citation);
-  }
-  return {init,refresh,activate,setSnapshot,renderTurns,openLatestMaterials,closeDrawer};
+  return {init,refresh,activate,setSnapshot,renderTurns,closeDrawer};
 })();
