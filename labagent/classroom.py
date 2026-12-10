@@ -98,8 +98,11 @@ def watch_plan(assignment, tools, devices):
             required.add(check)
     for device, _ in list(dict.fromkeys(targets)):
         targets.extend((device, command) for command in (INTERFACES, PEERS))
-    checks = [available[key] for key in dict.fromkeys(targets) if key in available]
-    return checks if required.intersection(available) else []
+    if not required.intersection(available):
+        return []
+    for node in assignment_topology(assignment)["nodes"]:
+        targets.append((node["id"].casefold(), INTERFACES))
+    return [available[key] for key in dict.fromkeys(targets) if key in available]
 
 
 def usable_observation(source):

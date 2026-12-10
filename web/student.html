@@ -18,6 +18,7 @@
     </nav>
     <div class="header-actions">
       <span id="service-status" class="sr-only" role="status"></span>
+      <button id="motion-toggle" class="icon-action motion-toggle" type="button" aria-pressed="false" aria-label="暂停或开启背景网格动效" title="暂停网格鼠标浮动与点击涟漪"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v3m0 12v3M3 12h3m12 0h3m-2.6-6.4-2.1 2.1M8.7 15.3l-2.1 2.1m0-11.8 2.1 2.1m6.6 6.6 2.1 2.1"/><circle cx="12" cy="12" r="3"/></svg></button>
       <button id="theme-toggle" class="icon-action theme-toggle" type="button" aria-pressed="false" aria-label="切换深色或浅色主题" title="切换主题"><span class="theme-moon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.7 13.4A8 8 0 0 1 10.6 3.3a8.8 8.8 0 1 0 10.1 10.1Z"/></svg></span><span class="theme-sun"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19m0-14-1.4 1.4M6.4 17.6 5 19m12-7a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z"/></svg></span></button>
       <div class="account-access">
         <button id="personal-entry" class="personal-entry" type="button">登录</button>
@@ -65,10 +66,16 @@
     <section id="collaboration" class="card collaboration" aria-label="协作排障室" hidden></section>
     <section id="network-map" class="card network-map" aria-label="实验拓扑" hidden></section>
     <div id="diagnosis-workspace" class="workspace is-start">
-      <div class="start-intro"><h1 lang="en">How can I help you?</h1></div>
+      <div class="start-intro"><p class="start-eyebrow">实验排障与证据核验</p><h1>上传配置、终端输出或描述实验现象</h1></div>
       <section class="card result-card" aria-labelledby="result-heading">
-        <div class="card-heading"><h2 id="result-heading">诊断与交流</h2><button id="save-report" class="report-button" type="button" hidden>保存实验报告</button></div>
-        <div class="result-nav" role="tablist" aria-label="排查结果"><button id="diagnosis-tab" role="tab" aria-selected="true" aria-controls="diagnosis-panel">对话与诊断</button><button id="evidence-tab" role="tab" aria-selected="false" aria-controls="evidence-panel">实验记录<span id="evidence-count" class="nav-count" hidden></span></button></div>
+        <div class="result-toolbar">
+          <h2 id="result-heading" class="sr-only">诊断与交流</h2>
+          <div class="result-nav" role="tablist" aria-label="排查结果"><button id="diagnosis-tab" role="tab" aria-selected="true" aria-controls="diagnosis-panel">排障过程</button><button id="evidence-tab" role="tab" aria-selected="false" aria-controls="evidence-panel">操作与回放<span id="evidence-count" class="nav-count" hidden></span></button></div>
+          <div class="result-toolbar-meta">
+            <span id="conversation-count" class="conversation-count">保留本次排查上下文</span>
+            <button id="save-report" class="report-button" type="button" hidden>保存实验报告</button>
+          </div>
+        </div>
         <div class="task-status-bar">
           <div class="task-status-row">
             <div id="request-status" class="request-status" role="status" aria-live="polite" hidden><span class="status-indicator" aria-hidden="true"></span><span id="request-status-text"></span><span id="request-elapsed"></span></div>
@@ -77,7 +84,7 @@
           <details id="processing-progress" class="processing-progress" hidden><summary>查看本轮处理进度</summary><ol id="processing-events" aria-live="polite"></ol></details>
         </div>
         <div id="evidence-panel" role="tabpanel" aria-labelledby="evidence-tab" hidden>
-        <div id="empty-evidence" class="empty-result"><span class="empty-symbol" aria-hidden="true">↻</span><h3>这里查看已有的实验过程。</h3><p>添加终端操作日志后可整理命令与报错；有录屏时可跳转画面。修改后的结果，请回到“对话与诊断”补充并核对。</p></div>
+        <div id="empty-evidence" class="empty-result"><span class="empty-symbol" aria-hidden="true">↻</span><h3>这里查看已有的实验过程。</h3><p>添加终端操作日志后可整理命令与报错；有录屏时可跳转画面。修改后的结果，请回到“排障过程”补充并核对。</p></div>
         <details class="records-help"><summary>这些记录从哪里来？</summary><p>操作记录来自你提供的日志或截图、录屏识别文字；网站不会自动记录实验软件中的操作。视频回放播放你上传的录屏或内置示例视频。修复方案对照读取配套的实验运行记录，例如示例中的 FRRouting 实测。</p></details><section id="repair-section" class="repair-section" hidden aria-label="修复方案实际对照"><div class="dialogue-heading"><h3>修复方案对照</h3><span>按同一组实验目标比较</span></div><div id="repair-comparisons"></div></section>
         <section id="process-section" class="process-section" hidden aria-label="实验过程回溯">
           <div class="dialogue-heading"><h3>操作记录</h3><span id="operation-count"></span></div>
@@ -106,25 +113,34 @@
         <div id="empty-result" class="empty-result"><span class="empty-symbol" aria-hidden="true">⌁</span><h3>准备好材料，就可以开始。</h3><p>这里会显示问题原因、材料依据和下一步操作。</p><div class="flow"><span>提供材料</span><b>→</b><span>分析问题</span><b>→</b><span>补充验证</span></div></div>
         <div id="analysis-result" hidden>
           <div id="session-overview" class="session-overview" hidden></div>
-          <section id="dialogue-section" class="dialogue-section"><div class="dialogue-heading"><h3>对话记录</h3><span id="conversation-count">保留本次排查上下文</span></div><div id="conversation" class="conversation" aria-live="polite" aria-label="完整对话记录"></div><button id="chat-new-reply" type="button" class="chat-new-reply" hidden>查看新回复 ↓</button><div id="chat-shortcuts" class="chat-shortcuts" hidden><div class="chat-shortcuts-main"><button id="verify-latest" type="button" class="secondary-button shortcut-verify" data-intent="verify">核对新结果 →</button></div><span id="shortcut-hint">沿用当前排查</span></div></section>
-          <details id="analysis-details" class="analysis-details"><summary>本轮诊断详情与实验目标</summary>
-          <ol id="diagnosis-progress" class="diagnosis-progress" aria-label="排查进度"><li>材料</li><li>分析</li><li>修改</li><li>复测</li></ol>
-          <div class="interaction-actions"><button data-intent="ask">解释一下原因</button><button data-intent="repair">给我修改步骤</button></div>
-          <div class="analysis-summary"><span id="result-state" class="eyebrow">本次分析</span><p id="analysis-summary"></p><p id="memory-used" class="section-note" hidden></p></div>
-          <div id="resolution-status" class="verification-checks" hidden></div>
-          <section id="goals-section" class="goals-section" hidden aria-label="实验目标核对"><h3 class="subheading">实验目标核对</h3><p id="goals-summary" class="section-note"></p><div id="goal-checks"></div></section>
-          <section id="plan-section" class="plan-section" hidden aria-label="下一步检查"><h3 class="subheading">下一步检查</h3><div id="diagnostic-plan"></div></section>
-          <section id="steps-section" hidden><h3 class="subheading">操作步骤</h3><ol id="guidance-steps" class="guidance-steps"></ol></section>
-          <div id="verification-checks" class="verification-checks" hidden></div>
-          <div id="hypotheses"></div><section id="requests-section" class="requests-section" hidden><h3>还需要这些材料</h3><p class="section-note">可以直接粘贴对应输出，也可以在左侧上传文件。</p><div id="evidence-requests"></div></section>
-          <details id="references-section" class="references-section" hidden><summary>参考资料</summary><div id="references"></div></details>
-          <details id="tools-section" class="references-section" hidden><summary id="tools-heading">本轮工具记录</summary><ol id="tool-records" class="tool-records"></ol></details>
+          <section id="dialogue-section" class="dialogue-section"><div class="dialogue-heading sr-only"><h3>对话记录</h3></div><div id="conversation" class="conversation" aria-live="polite" aria-label="完整对话记录"></div></section>
+          <details id="analysis-details" class="analysis-details"><summary><span>实验目标与诊断依据</span></summary>
+          <div class="analysis-details-body">
+            <ol id="diagnosis-progress" class="diagnosis-progress" aria-label="排查进度"><li>材料</li><li>分析</li><li>修改</li><li>复测</li></ol>
+            <div class="analysis-summary"><span id="result-state" class="eyebrow">本次分析</span><p id="analysis-summary"></p><p id="memory-used" class="section-note" hidden></p></div>
+            <div id="resolution-status" class="verification-checks" hidden></div>
+            <section id="goals-section" class="goals-section" hidden aria-label="实验目标核对"><h3 class="subheading">实验目标核对</h3><p id="goals-summary" class="section-note"></p><div id="goal-checks"></div></section>
+            <section id="plan-section" class="plan-section" hidden aria-label="下一步检查"><h3 class="subheading">下一步检查</h3><div id="diagnostic-plan"></div></section>
+            <section id="steps-section" class="steps-section" hidden><h3 class="subheading">操作步骤</h3><ol id="guidance-steps" class="guidance-steps"></ol></section>
+            <div id="verification-checks" class="verification-checks" hidden></div>
+            <div id="hypotheses"></div><section id="requests-section" class="requests-section" hidden><h3>还需要这些材料</h3><p class="section-note">可以直接粘贴对应输出，也可以在下方输入框添加文件。</p><div id="evidence-requests"></div></section>
+            <details id="references-section" class="references-section" hidden><summary>参考资料</summary><div id="references"></div></details>
+            <details id="tools-section" class="references-section" hidden><summary id="tools-heading">本轮工具记录</summary><ol id="tool-records" class="tool-records"></ol></details>
+          </div>
           </details>
         </div>
         </div>
       </section>
-      <section class="input-card" aria-label="输入实验问题">
+      <section id="input-card" class="input-card" aria-label="输入实验问题">
+        <button id="chat-new-reply" type="button" class="chat-new-reply" hidden>查看新回复 ↓</button>
         <button id="new-diagnosis" type="button" hidden>新建排障</button>
+        <div id="chat-shortcuts" class="chat-shortcuts" hidden>
+          <div class="chat-shortcuts-main">
+            <button id="verify-latest" type="button" class="secondary-button shortcut-verify" data-intent="verify">核对新结果 →</button>
+            <div class="interaction-actions"><button type="button" data-intent="ask">解释原因</button><button type="button" data-intent="repair">修改步骤</button></div>
+          </div>
+          <span id="shortcut-hint">修改后补充输出并核对新结果</span>
+        </div>
         <div id="drop-zone" class="omni-composer">
           <div id="device-context" class="device-context" role="status" hidden></div>
           <div id="material-list" class="material-list" aria-live="polite"></div>

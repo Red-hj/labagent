@@ -3,7 +3,8 @@ const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("n
 const source=fs.readFileSync(path.join(__dirname,"../web/student.js"),"utf8");
 const section=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to));
 class Node {
-  constructor(tag="div",text="",cls=""){this.tag=tag;this._text=text;this.className=cls;this.children=[];this.attributes={};this.events={};this.dataset={};this.value="";this.hidden=false;this.scrollTop=0;this.scrollHeight=0;this.clientHeight=200;}
+  constructor(tag="div",text="",cls=""){this.tag=tag;this._text=text;this.className=cls;this.children=[];this.attributes={};this.events={};this.dataset={};this.value="";this.hidden=false;this.bottom=0;this.top=0;}
+  getBoundingClientRect(){return {top:this.top,bottom:this.bottom};}
   get textContent(){return this._text+this.children.map(child=>child.textContent).join("");}
   set textContent(value){this._text=String(value);this.children=[];}
   get classList(){return {contains:key=>this.className.split(" ").includes(key),add:key=>{if(!this.classList.contains(key))this.className+=" "+key;}};}
@@ -25,7 +26,7 @@ class Node {
 function fixture(){
   const nodes=new Map(),intervals=new Map();let now=1000,next=0,messages=0,submissions=0;
   const $=id=>{if(!nodes.has(id))nodes.set(id,new Node());return nodes.get(id);};
-  let pending=null;
+  let pending=null,replyScrolls=0;
   function paintPending(){
     const container=$("conversation");container.querySelector(".chat-transient")?.remove();
     const row=new Node("div",pending.text,"chat-turn chat-transient");
@@ -53,16 +54,18 @@ function fixture(){
     materials:new Map([["R1.cfg","sample"]]),Date:class extends Date {static now(){return now;}},
     element:(tag,text,cls)=>new Node(tag,text||"",cls||""),setBusy:value=>{context.busy=value;},dismissToast(){},
     message:()=>messages++,setInterval:fn=>{intervals.set(++next,fn);return next;},clearInterval:id=>intervals.delete(id),
-    window:{LabConversation:conversationView,LabExecution:require("../web/execution-state.js"),LabWorkspace:{showDiagnosis(){}},LabHistory:{renderTurns(){ $("conversation").scrollTop=900;}}},
+    window:{LabConversation:conversationView,LabExecution:require("../web/execution-state.js"),LabWorkspace:{showDiagnosis(){}},innerHeight:800,scrollBy(){},LabHistory:{renderTurns(){
+      $("conversation").querySelector=()=>({scrollIntoView:()=>replyScrolls++});
+    }}},
     requestPayload:()=>({configs:{sample:"test"}}),showResult(){},syncWorkspaceLayout(){},submitAnalysis:()=>submissions++,
     diagnose:async()=>({llm:{status:"ok"}})});
   $("analyze").events.click=()=>submissions++;
   vm.runInContext(section("function receiveProgress(","async function diagnose("),context);
-  vm.runInContext(section("function pendingTurn(","function renderChecks("),context);
+  vm.runInContext(section("function nearConversationEnd(","function renderChecks("),context);
   vm.runInContext(section("function renderChecks(","function renderGoalsAndPlan("),context);
   vm.runInContext(section("function renderGoalsAndPlan(","function showResult("),context);
   return {$,context,run:code=>vm.runInContext(code,context),advance(ms){now+=ms;for(const fn of intervals.values())fn();},
-    get messages(){return messages;},get submissions(){return submissions;},get timers(){return intervals.size;}};
+    get replyScrolls(){return replyScrolls;},get messages(){return messages;},get submissions(){return submissions;},get timers(){return intervals.size;}};
 }
 async function main(){
   {
@@ -121,9 +124,17 @@ async function main(){
     assert.equal(p.$("followup-message").value,"相同文字","new drafts identical to the previous message must survive a successful reply");
   }
   {
-    const p=fixture(),c=p.$("conversation");c.scrollTop=100;c.scrollHeight=1000;c.clientHeight=200;
-    p.run("renderConversation([])");assert.equal(c.scrollTop,100);assert.equal(p.$("chat-new-reply").hidden,false);
-    c.scrollTop=790;p.run("renderConversation([])");assert.equal(c.scrollTop,900,"following the bottom should continue showing new replies");
+    const p=fixture(),c=p.$("conversation");
+    p.context.activeRequest={sessionId:"a".repeat(32)};
+    p.$("input-card").top=660;
+    c.bottom=1000;
+    p.run("renderConversation([])");
+    assert.equal(p.replyScrolls,0,"reading earlier replies keeps the current page position");
+    assert.equal(p.$("chat-new-reply").hidden,false);
+    c.bottom=665;
+    p.run("renderConversation([])");
+    assert.equal(p.replyScrolls,1,"following the bottom scrolls to the new reply");
+    assert.equal(p.$("chat-new-reply").hidden,true);
   }
   {
     const p=fixture(),calls=[];p.context.sessionId="a".repeat(32);

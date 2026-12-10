@@ -291,16 +291,16 @@
 .workspace.is-start .start-intro h1 {
   margin: 0;
   color: var(--text-primary);
-  font: 500 clamp(26px, 3vw, 30px)/36px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font: 600 clamp(22px, 2.6vw, 27px)/1.35 var(--font-sans);
   letter-spacing: -.025em;
 }
 .workspace.is-start .result-card { display: none; }
 .workspace:not(.is-start) {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 12px;
-  width: min(100%, 900px);
+  align-items: stretch;
+  gap: 14px;
+  width: min(100%, 860px);
   min-height: calc(100dvh - 76px);
   margin: 0 auto;
 }
@@ -308,18 +308,18 @@
   width: 100%;
   min-height: 0;
   flex: 1;
-  padding: 8px clamp(0px, 3vw, 22px);
+  padding: 4px 0 8px;
   background: transparent;
   border: 0;
   box-shadow: none;
 }
-.workspace .input-card { width: min(100%, 720px); min-width: 0; }
+.workspace .input-card { width: 100%; min-width: 0; }
 .workspace:not(.is-start) .input-card {
   position: sticky;
   bottom: 0;
   top: auto;
-  z-index: 8;
-  padding: 8px 0 max(10px, env(safe-area-inset-bottom));
+  z-index: 12;
+  padding: 10px 0 max(10px, env(safe-area-inset-bottom));
   background: var(--bg-base);
   margin-top: auto;
 }
@@ -350,7 +350,7 @@
   display: block;
   width: 100%;
   min-height: 36px;
-  max-height: 200px;
+  max-height: min(24dvh, 180px);
   padding: 7px 3px;
   margin: 0;
   border: 0;
@@ -457,12 +457,23 @@ html[data-theme="dark"] .composer-send:not(:disabled) { color: #042f2e; }
   flex-flow: row nowrap;
   align-items: start;
   gap: 7px;
-  max-height: min(34dvh, 280px);
   overflow: auto;
   margin: 0;
-  padding: 10px 12px 0;
+  padding: 7px 9px 2px;
 }
-.omni-composer .material-item { min-width: 0; flex: 0 0 clamp(152px, 40%, 204px); padding: 6px; }
+.omni-composer .material-list:has(.material-item > details[open]) {
+  flex-wrap: wrap;
+  max-height: min(24dvh, 180px);
+}
+.omni-composer .material-item { min-width: 0; flex: 0 0 min(250px, 82%); padding: 4px 7px; line-height: 1.4; }
+.omni-composer .material-item:has(> details[open]) { flex-basis: 100%; }
+.omni-composer .material-item:not(:has(> details[open])) .file-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+}
+.omni-composer .material-item .file-size { white-space: nowrap; }
 .omni-composer .material-item:not(:has(details[open])) .file-name {
   overflow: hidden;
   white-space: nowrap;
@@ -473,7 +484,8 @@ html[data-theme="dark"] .composer-send:not(:disabled) { color: #042f2e; }
 .omni-composer .material-item:has(.screenshot-thumbnail) .file-icon { display: none; }
 .omni-composer .material-item details { clear: both; }
 .omni-composer .screenshot-thumbnail span { display: none; }
-.input-card .message, .input-card .material-source { margin: 6px 12px 0; font-size: 12px; }
+.input-card .message, .input-card .material-source { margin: 5px 10px 0; font-size: 11.5px; }
+.input-card .material-source { width: fit-content; padding: 2px 8px; }
 
 #add-material-menu { anchor-name: --attachment-entry; }
 #devices-entry { anchor-name: --computer-entry; }
@@ -578,8 +590,17 @@ html[data-theme="dark"] .theme-sun { display: inline-grid; }
 .replay-library::backdrop { background: rgb(15 23 42 / 32%); }
 .replay-library h2 { margin: 0; font-size: 17px; }
 .replay-library .demo-panel { margin: 10px 0 0; }
-.analysis-details { border-top: 1px solid var(--border-subtle); margin-top: 22px; padding-top: 16px; }
-.analysis-details > summary { cursor: pointer; font-size: 13px; font-weight: 550; color: var(--text-secondary); margin-bottom: 14px; }
+.analysis-details {
+  margin-top: 14px;
+  padding: 10px 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  background: var(--bg-surface-solid);
+  box-shadow: var(--shadow-sm);
+}
+.analysis-details > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text-secondary); }
+.analysis-details > summary:hover { color: var(--text-primary); }
+.analysis-details-body { margin-top: 14px; }
 @media (max-width: 520px) {
   header { grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr); }
   header .workspace-nav { padding: 3px; gap: 0; }
