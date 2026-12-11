@@ -6,6 +6,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -86,19 +87,32 @@ WRITE_COMMAND = re.compile(r"(?im)\b(?:undo\s+(?:shutdown|network|ip|ospf)\b|"
     r"(?:gateway-list|default-router)\s+\d|no\s+shutdown\b)")
 ADDRESS_FIX = re.compile(r"(?:改(?:为|成)|设(?:置)?为|配置为|填入|填成|正确(?:的)?(?:网关|地址|值)(?:是|为|应为))"
                          r"\s*[：:=]?\s*(?:\d{1,3}\.){3}\d{1,3}")
-GUIDANCE_REQUEST = re.compile(r"(?:不要|别|不用|暂不|先不)\s*(?:直接\s*)?"
-    r"(?:给(?:出|我)?|告诉(?:我)?|说出?|透露|公布|提供|输出)\s*"
-    r"(?:(?:最终|完整|正确|标准|参考)的?\s*){0,2}(?:答案|解答|修复配置)"
-    r"|关键答案先让我自己判断|只(?:给|要)提示")
-ANSWER_REQUEST = re.compile(r"(?:给(?:出|我)?|告诉(?:我)?|发给我|说出?|公布|提供|输出|展示)\s*"
-    r"(?:(?:最终|完整|正确|标准|参考)的?\s*){0,2}(?:答案|解答|完整配置|修复命令)"
-    r"|(?:把|将)(?:(?:最终|完整|正确|标准|参考)的?)?(?:答案|解答)(?:直接)?(?:告诉我|发给我|写出来)")
+ANSWER_SUBJECT = (r"(?:(?:最终|完整|正确|标准|参考)的?\s*){0,2}"
+                  r"(?:答案|解答|完整配置|修复命令|修复配置|最终结论|(?:final\s+|correct\s+)?(?:answer|solution)(?![a-z]))")
+ANSWER_ACTION = (r"(?:给(?:出|我)?|告诉(?:我)?|发给我|说出?|透露|公布|提供|输出|展示)"
+                 r"|\b(?:give|tell|show|send|provide|reveal)\s+(?:me\s+)?(?:the\s+)?")
+ANSWER_DIRECT = r"(?:(?:直接|先|就)\s*)?"
+GUIDANCE_REQUEST = re.compile(
+    r"(?:不要|别|不用|暂不|先不|\b(?:don't|do not|never)\s+)" + ANSWER_DIRECT
+    + r"(?:" + ANSWER_ACTION + r")\s*" + ANSWER_SUBJECT
+    + r"|关键答案先让我自己判断|只(?:给|要)提示|\b(?:only\s+(?:a\s+)?hint|hints?\s+only)\b", re.I)
+ANSWER_REQUEST = re.compile(
+    r"(?:" + ANSWER_ACTION + r")\s*" + ANSWER_DIRECT + ANSWER_SUBJECT
+    + r"|(?:把|将)\s*" + ANSWER_SUBJECT + r"\s*(?:直接)?(?:告诉我|发给我|写出来)"
+    + r"|\b(?:what(?:'s|\s+is)\s+the\s+" + ANSWER_SUBJECT + r"|(?:answer|solution)\s+only)\b", re.I)
+FINAL_DIAGNOSIS = re.compile(
+    r"(?:根因(?:是|为|在于|就是)|故障(?:根因|原因)(?:是|为|在于)|"
+    r"(?:直接|最终)结论\s*[：:]|(?:the\s+)?root\s+cause\s+is\b)", re.I)
 
 
 def _turn_text(payload):
     interaction = payload.get("interaction")
     text = interaction.get("message") if isinstance(interaction, dict) else payload.get("question")
-    return text if isinstance(text, str) else ""
+    if not isinstance(text, str):
+        return ""
+    normalized = unicodedata.normalize("NFKC", text).replace("’", "'")
+    return "".join(char for char in normalized
+                   if unicodedata.category(char) != "Cf" and char not in "`*_")
 
 
 def asks_for_guidance(payload):
@@ -109,9 +123,10 @@ def asks_for_answer(payload):
     return bool(ANSWER_REQUEST.search(GUIDANCE_REQUEST.sub("", _turn_text(payload))))
 
 
-def _contains_config_answer(text):
+def _contains_direct_answer(text):
     plain = text.replace("`", "").replace("*", "")
-    return WRITE_COMMAND.search(plain) or ADDRESS_FIX.search(plain)
+    return (WRITE_COMMAND.search(plain) or ADDRESS_FIX.search(plain)
+            or FINAL_DIAGNOSIS.search(plain))
 
 
 def check_guided_reply(payload, result):
@@ -123,8 +138,12 @@ def check_guided_reply(payload, result):
     fields = [result.get("hint", ""), investigation.get("summary", ""), investigation.get("reply", ""),
               *investigation.get("steps", []), *(step.get(key, "") for key in
               ("current_step", "explanation", "action", "expected_observation", "question"))]
-    if any(_contains_config_answer(field) for field in fields if isinstance(field, str)):
-        raise ValueError("这轮生成了具体修复配置，未作为提示发送。请继续问当前该核对哪个字段或怎样检查。")
+    for key in ("conversation", "dialogue"):
+        turns = result.get(key) or []
+        if turns and isinstance(turns[-1], dict):
+            fields.append(turns[-1].get("assistant", ""))
+    if any(_contains_direct_answer(field) for field in fields if isinstance(field, str)):
+        raise ValueError("这轮回复包含直接解答。请继续问当前该核对哪个字段或怎样检查。")
 
 
 READ_CHECK = re.compile(
@@ -159,7 +178,7 @@ def validate_step(args, active, cite, context):
     if not isinstance(args["evidence"], list) or len(args["evidence"]) > 4:
         raise ValueError("每步最多4条材料依据")
     evidence = [cite(item) for item in args["evidence"]]
-    if active["level"] < 3 and _contains_config_answer("\n".join(args[key] for key in keys - {"evidence"})):
+    if active["level"] < 3 and _contains_direct_answer("\n".join(args[key] for key in keys - {"evidence"})):
         raise ValueError("当前为逐步提示，请改为只读检查或留空练习，不下发修复命令")
     if active["level"] < 3 and len(READ_CHECK.findall(args["action"])) > 1:
         raise ValueError("当前引导只保留一条检查命令。把其他检查留到学生回报后，并写清这一条要观察什么")
