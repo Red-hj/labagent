@@ -5,6 +5,7 @@ const vm = require("node:vm");
 const path = require("node:path");
 const student = fs.readFileSync(path.join(__dirname,"../web/student.js"),"utf8");
 const history = fs.readFileSync(path.join(__dirname,"../web/session-history.js"),"utf8");
+const topology = fs.readFileSync(path.join(__dirname, "../web/network-room.js"), "utf8");
 const part = (from,to) => student.slice(student.indexOf(from),student.indexOf(to));
 const deferred = () => { let resolve,reject; const promise = new Promise((a,b)=>{resolve=a;reject=b;}); return {promise,resolve,reject}; };
 
@@ -87,6 +88,83 @@ async function previewChecks() {
   stale.resolve({event_count:99,comparisons:["stale"]}); await pending;
   assert.equal(histories.at(-1).event_count,undefined,"old preview must not reappear after materials are cleared");
   assert.equal(repairs.at(-1).length,0);
+}
+
+async function topologyPathChecks() {
+  class Element {
+    constructor(tag, text = "", cls = "") {
+      this.tag = tag;
+      this.textContent = text;
+      this.children = [];
+      this.attributes = {};
+      this.dataset = {};
+      this.style = {};
+      this.events = {};
+      this.classes = new Set(cls.split(" ").filter(Boolean));
+      this.classList = {toggle: (name, on) => on ? this.classes.add(name) : this.classes.delete(name)};
+    }
+    setAttribute(name, value) {
+      this.attributes[name] = value;
+      if (name === "class") this.classes = new Set(value.split(" "));
+      if (name.startsWith("data-")) this.dataset[name.slice(5)] = value;
+    }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    addEventListener(name, action) { this.events[name] = action; }
+    querySelectorAll(selector) {
+      return this.children.flatMap(child => [
+        ...(child.classes.has(selector.slice(1)) ? [child] : []), ...child.querySelectorAll(selector),
+      ]);
+    }
+    querySelector(selector) { return this.querySelectorAll(selector)[0]; }
+  }
+  const nodes = new Map(["map-graph", "map-detail", "map-steps", "map-source", "map-target"].map(id => [id, new Element("div")]));
+  const $ = id => nodes.get(id);
+  const node = (id, address) => ({id, evidence:[], interfaces:address ? [{name:"GE0", address, prefix:24}] : []});
+  const graph = $("map-graph"), network = {
+    nodes:[node("R1", "192.0.2.1"), node("PC1", "192.0.2.2"), node("SW1")],
+    links:[{source:"PC1", target:"SW1", kind:"declared"}, {source:"SW1", target:"R1", kind:"declared"}],
+  };
+  const expected = {source:"PC1", target:"192.0.2.1", path:["PC1", "SW1", "R1"], steps:[], status:"passed"};
+  const c = {materials:new Map(), async api(path, input) {
+    assert.equal(path, "/api/network/inspect");
+    assert.equal(input.source, expected.source);
+    assert.equal(input.target, expected.target);
+    return {nodes:[], explanation:expected};
+  }};
+  const context = vm.createContext({$, network, c, selectedSource:"R1", target:"", selectedNode:"", previewId:0,
+    room:null, document:{createElementNS:(_, tag) => new Element(tag)},
+    el:(...args) => new Element(...args), button:(text, action, cls) => {
+      const element = new Element("button", text, cls);
+      element.addEventListener("click", action);
+      return element;
+    },
+  });
+  const run = script => vm.runInContext(script, context);
+  run(topology.slice(topology.indexOf("  function svg("), topology.indexOf("  function renderMap(")));
+  run("draw()");
+  const canvas = graph.children[0];
+  const cards = () => graph.querySelectorAll(".map-node");
+  const position = () => cards().map(card => card.querySelector(".map-node-card").attributes.x);
+  const positions = position();
+  cards().find(card => card.dataset.device === "PC1").events.keydown({key:"Enter", preventDefault() {}});
+  $("map-detail").children.find(child => child.textContent === "设为起点").events.click();
+  cards().find(card => card.dataset.device === "R1").events.click();
+  $("map-detail").querySelector(".map-interfaces").children[0].children.at(-1).events.click();
+  assert.equal($("map-source").value, "PC1");
+  assert.equal($("map-target").value, "192.0.2.1");
+  await run("trace()");
+  assert.equal(graph.children[0], canvas, "checking another source must preserve the existing SVG");
+  assert.deepEqual(position(), positions);
+  assert.ok(graph.querySelectorAll(".map-link").every(edge => edge.classes.has("active")));
+  const pending = deferred();
+  c.api = () => pending.promise;
+  const old = run("trace()");
+  run('updateEndpoints("SW1", "192.0.2.2")');
+  pending.resolve({explanation:expected});
+  await old;
+  assert.equal(network.explanation, null, "results for edited endpoints must be discarded");
+  assert.ok(graph.querySelectorAll(".map-link").every(edge => !edge.classes.has("active")));
 }
 
 function repairTimelineChecks() {
@@ -365,6 +443,6 @@ function historyChecks() {
   media.matches=false; media.changed(); assert.equal($("session-sidebar").hidden,false,"mobile close must not overwrite desktop preference");
 }
 
-(async()=>{await demoChecks(); await topologyReviewChecks();await previewChecks();repairTimelineChecks();await replayChecks();replayLinkChecks();await sameNameReplayChecks();await commandOutputChecks();historyChecks();
-  console.log("Workspace interactions passed: load races, partial previews, stale results, matched video seek/play and responsive Ctrl+B sidebar");
+(async()=>{await demoChecks(); await topologyReviewChecks();await previewChecks();await topologyPathChecks();repairTimelineChecks();await replayChecks();replayLinkChecks();await sameNameReplayChecks();await commandOutputChecks();historyChecks();
+  console.log("Workspace interactions passed: stable topology, path evidence, load races, stale results, video seek/play and responsive Ctrl+B sidebar");
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -706,10 +706,12 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("切换排查模式时请开始新实验")
             from .learning import asks_for_answer, asks_for_guidance, solution_allowed, COOKIE as LEARNING_COOKIE
             wants_guidance = asks_for_guidance(payload)
+            wants_answer = asks_for_answer(payload)
             guided_history = history and any("learning" in attempt["input"] or asks_for_guidance(attempt["input"])
                                              for attempt in history["attempts"])
             if payload.get("diagnostic_mode") == "open_network" and (
-                    os.environ.get("LABAGENT_GUIDED_WORKFLOW") == "1" or "learning" in payload or wants_guidance or guided_history):
+                    os.environ.get("LABAGENT_GUIDED_WORKFLOW") == "1" or "learning" in payload
+                    or wants_guidance or wants_answer or guided_history):
                 learning = payload.get("learning", {"level": 1})
                 if not isinstance(learning, dict):
                     raise ValueError("learning必须为对象")
@@ -726,7 +728,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise SignInError("完整解答需要老师授权，请先使用逐步提示", 403)
                     learning["access_token"] = token
                 payload["learning"] = learning
-                if path != "/api/fingerprint" and learning["level"] in (1, 2) and asks_for_answer(payload):
+                if path != "/api/fingerprint" and learning["level"] in (1, 2) and wants_answer:
                     return self.reply({"code": "guided_answer_locked",
                         "error": "当前会话使用逐步提示。可以继续问该核对哪个字段、怎么看回显，或使用老师授权的解答入口。"}, 403)
             payload.pop("personal_memory", None)

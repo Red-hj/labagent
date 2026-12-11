@@ -61,10 +61,12 @@
 .challenge-entry { margin-top: 12px; border-top: 1px solid var(--border-subtle); padding-top: 8px; }
 #challenge-answers button { margin: 5px 8px 5px 0; }
 
-/* Reference-inspired Interactive Topology Stage & Inspector */
 .map-controls select { flex: 0 1 160px; }
 .map-controls input { flex: 1 1 180px; }
 .map-controls .send-button { padding: 9px 18px; }
+.map-field { display: flex; align-items: center; gap: 7px; color: var(--text-secondary); font-size: 13px; }
+.map-field-target { flex: 1 1 200px; }
+.map-field-target input { min-width: 0; }
 .map-original-image {
   display: block;
   width: auto;
@@ -75,19 +77,11 @@
   margin-bottom: 10px;
 }
 .map-summary { font-size: 15px; margin: 18px 0 10px; }
-.map-link-summary {
-  padding-left: 24px;
-  color: var(--text-secondary);
-  font-size: 13px;
-  line-height: 1.65;
-  overflow-wrap: anywhere;
-}
-
 .map-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(240px, 0.85fr);
+  grid-template-columns: minmax(0, 2fr) minmax(240px, 1fr);
   gap: 18px;
-  align-items: stretch;
+  align-items: start;
 }
 .map-graph {
   border: 1px solid var(--border-subtle);
@@ -105,10 +99,6 @@ html[data-theme="dark"] .map-graph {
 }
 .map-graph svg { display: block; width: 100%; min-height: 220px; }
 
-@keyframes dashFlow {
-  from { stroke-dashoffset: 240; }
-  to { stroke-dashoffset: 0; }
-}
 .map-link {
   stroke: var(--text-muted);
   stroke-width: 2;
@@ -117,43 +107,46 @@ html[data-theme="dark"] .map-graph {
 }
 .map-link.inferred {
   stroke-dasharray: 6 6;
-  animation: dashFlow 22s linear infinite;
 }
 .map-link.active {
   stroke: var(--accent-teal);
   stroke-width: 3.4;
-  stroke-dasharray: 8 5;
   opacity: 0.98;
-  animation: dashFlow 8.5s linear infinite;
 }
+.map-link-control { cursor: pointer; outline: none; }
+.map-link-control:hover .map-link,
+.map-link-control:focus-visible .map-link { opacity: 1; stroke-width: 4; }
+.map-link-hit { stroke: transparent; stroke-width: 18; pointer-events: stroke; }
 
 .map-node { cursor: pointer; outline: none; }
-.map-node rect {
+.map-node-hit { fill: transparent; }
+.map-node-card {
   fill: var(--bg-surface-solid);
   stroke: var(--border-strong);
   stroke-width: 1.7;
   rx: 12;
   transition: all 0.25s ease;
 }
-.map-node:hover rect, .map-node:focus rect {
+.map-node:hover .map-node-card, .map-node:focus-visible .map-node-card, .map-node.selected .map-node-card {
   stroke: var(--accent-teal);
   stroke-width: 2.3;
 }
-.map-node.active rect {
+.map-node.active .map-node-card {
   fill: var(--bg-surface-solid);
   stroke: var(--accent-teal);
   stroke-width: 2.8;
   filter: drop-shadow(0 0 12px rgba(45, 212, 191, 0.35));
 }
-.map-node.failed rect {
+.map-node.failed .map-node-card {
   fill: var(--bg-surface-solid);
   stroke: var(--accent-rose);
   stroke-width: 2.8;
   filter: drop-shadow(0 0 10px rgba(244, 63, 94, 0.28));
 }
-.map-node:focus-visible rect { stroke: var(--accent-cyan); stroke-width: 3.5; }
+.map-node:focus-visible .map-node-card { stroke-width: 3.5; }
 .map-node text { fill: var(--text-primary); font-size: 16px; font-weight: 800; }
 .map-node .map-ip { font-size: 11px; font-weight: 500; fill: var(--text-muted); }
+.map-node .map-node-role { font-size: 11px; fill: var(--accent-teal); }
 
 .map-detail {
   min-width: 0;
@@ -165,17 +158,23 @@ html[data-theme="dark"] .map-graph {
 .map-detail h3 { margin: 0 0 8px; font-size: 16px; font-weight: 800; color: var(--text-primary); }
 .map-detail p { font-size: 12.5px; margin: 6px 0; color: var(--text-secondary); overflow-wrap: anywhere; }
 .map-detail button { display: block; margin-top: 8px; }
+.map-interfaces { list-style: none; margin: 12px 0; padding: 0; }
+.map-interfaces li { padding: 8px 0; border-top: 1px solid var(--border-subtle); }
+.map-interfaces strong,
+.map-interfaces span { display: block; overflow-wrap: anywhere; font-size: 12px; }
+.map-interfaces span { margin-top: 4px; color: var(--text-muted); }
 .map-legend { color: var(--text-muted); font-size: 12px; margin-top: 10px; }
-.map-pan-hint { display: none; color: var(--text-muted); font-size: 11.5px; }
+.map-pan-hint { color: var(--text-muted); font-size: 11.5px; }
 .network-map details { font-size: 12px; margin: 8px 0; }
 .network-map summary { cursor: pointer; color: var(--accent-cyan); font-weight: 700; }
 .network-map pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11.5px; color: var(--text-primary); background: var(--bg-surface-solid); border-radius: 8px; padding: 9px; }
 
 .map-steps { padding-left: 22px; margin: 14px 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 28px; }
 .map-steps li { padding-left: 5px; color: var(--text-secondary); font-size: 12.5px; }
-.map-steps li strong { color: var(--text-primary); }
-.map-steps li.failed strong { color: var(--accent-rose); }
-.map-steps li.passed strong { color: var(--accent-emerald); }
+.map-step-device { appearance: none; padding: 0; text-align: left; background: transparent; border: 0; color: var(--text-primary); font: inherit; font-weight: 700; cursor: pointer; }
+.map-step-device:hover { text-decoration: underline; }
+.map-steps li.failed .map-step-device { color: var(--accent-rose); }
+.map-steps li.passed .map-step-device { color: var(--accent-emerald); }
 .map-steps li p { font-size: 12.5px; margin: 4px 0; }
 
 .map-outcome { padding: 10px 14px; background: var(--bg-elevated); border-left: 3px solid var(--accent-cyan); border-radius: 8px; font-size: 13px; font-weight: 600; color: var(--text-primary); }
@@ -188,7 +187,6 @@ html[data-theme="dark"] .map-graph {
 @media(max-width:760px) {
   .map-layout { grid-template-columns: minmax(0, 1fr); }
   .map-steps { grid-template-columns: 1fr; }
-  .map-pan-hint { display: block; }
   .collaboration, .network-map { padding: 18px; }
   .collaboration .dialogue-heading { align-items: flex-start; flex-direction: column; gap: 8px; }
   #room-actor { max-width: none; }

@@ -234,19 +234,86 @@ window.LabWorkspace = (() => {
   function refs(container, items) {
     for (const ref of items) { const b = button(ref.device + " · 第" + ref.line + "行 ↗", () => { showView("diagnosis"); c.locate(ref); }, "text-button"); container.append(b, el("pre", ref.quote)); }
   }
+  function updateEndpoints(source, address) {
+    if (source === selectedSource && address === target) return;
+    ++previewId;
+    selectedSource = source;
+    target = address;
+    network.explanation = null;
+    $("map-source").value = source;
+    $("map-target").value = address;
+    syncMapSelection();
+    renderExplanation();
+  }
   function detailNode(id) {
     const n = network.nodes.find(n => n.id === id); if (!n) return;
     selectedNode = id;
-    const detail = $("map-detail"); detail.replaceChildren(el("h3", id));
-    for (const i of n.interfaces) detail.append(el("p", i.name + " · " + i.address + "/" + i.prefix + (i.shutdown ? " · shutdown" : "")));
+    syncMapSelection();
+    const detail = $("map-detail");
+    detail.replaceChildren(el("h3", id), button("设为起点", () => updateEndpoints(id, target)));
+    if (n.interfaces.length) {
+      const interfaces = el("ul", undefined, "map-interfaces");
+      for (const entry of n.interfaces) {
+        const row = el("li");
+        const choose = button("设为目标", () => updateEndpoints(selectedSource, entry.address), "text-button");
+        choose.setAttribute("aria-label", "将 " + id + " 的 " + entry.address + " 设为目标");
+        row.append(el("strong", entry.address + "/" + entry.prefix),
+          el("span", entry.name + (entry.shutdown ? " · 管理关闭" : entry.physical ? " · " + entry.physical + "/" + entry.protocol : "")),
+          choose);
+        interfaces.append(row);
+      }
+      detail.append(interfaces);
+    } else {
+      detail.append(el("p", "材料里还没有这台设备的接口地址。", "section-note"));
+    }
     if (n.gateway) detail.append(el("p", "默认网关 " + n.gateway.address));
-    const evidence = el("details"); evidence.append(el("summary", "查看设备材料依据")); refs(evidence, n.evidence); detail.append(evidence);
-    detail.append(button("从这里检查通信", () => { selectedSource = id; $("map-source").value = id; return trace(); }));
+    if (n.evidence.length) {
+      const evidence = el("details"); evidence.append(el("summary", "查看设备材料依据"));
+      refs(evidence, n.evidence); detail.append(evidence);
+    }
     if (room) detail.append(button("交给队友检查", () => { showView("team"); $("room-task-title").value = "检查" + id + "的接口和到" + (target || "目标") + "的运行输出"; $("room-task-title").closest("details").open = true; $("room-task-assignee").focus(); }));
+  }
+  function detailLink(edge) {
+    selectedNode = "";
+    syncMapSelection();
+    const description = edge.kind === "subnet" ? "同网段推测 · " + edge.label : "材料记录的设备连线";
+    const detail = $("map-detail");
+    detail.replaceChildren(el("h3", edge.source + " ↔ " + edge.target), el("p", description));
+    refs(detail, edge.evidence || []);
+  }
+  function graphPress(element, activate) {
+    element.addEventListener("click", activate);
+    element.addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        activate();
+      }
+    });
+  }
+  function syncMapSelection() {
+    const graph = $("map-graph"), result = network.explanation;
+    const path = result?.path || [];
+    const failed = new Set(result?.steps.filter(step => step.status === "failed").map(step => step.device));
+    for (const edge of graph.querySelectorAll(".map-link")) {
+      const {from, to} = edge.dataset;
+      edge.classList.toggle("active", path.some((id, i) => i > 0 &&
+        ((id === to && path[i - 1] === from) || (id === from && path[i - 1] === to))));
+    }
+    for (const card of graph.querySelectorAll(".map-node")) {
+      const id = card.dataset.device;
+      const start = id === selectedSource;
+      const end = Boolean(target) && network.nodes.find(node => node.id === id).interfaces.some(entry => entry.address === target);
+      card.classList.toggle("active", path.includes(id));
+      card.classList.toggle("failed", failed.has(id));
+      card.classList.toggle("selected", id === selectedNode);
+      card.setAttribute("aria-pressed", String(id === selectedNode));
+      card.querySelector(".map-node-role").textContent = [start && "起点", end && "目标"].filter(Boolean).join(" / ");
+    }
   }
   function draw() {
     const host = $("map-graph"); host.replaceChildren();
-    const nodes = network.nodes, levels = new Map(), root = nodes.find(n => n.id === selectedSource) || nodes[0];
+    const nodes = [...network.nodes].sort((a, b) => a.id.localeCompare(b.id, "zh-CN", {numeric:true}));
+    const levels = new Map(), root = nodes.find(n => /^PC\d/i.test(n.id)) || nodes[0];
     if (!root) return;
     levels.set(root.id, 0); let queue = [root.id];
     while (queue.length) { const id = queue.shift(); for (const edge of network.links) { const other = edge.source === id ? edge.target : edge.target === id ? edge.source : null; if (other && !levels.has(other)) { levels.set(other, levels.get(id) + 1); queue.push(other); } } }
@@ -260,37 +327,56 @@ window.LabWorkspace = (() => {
           y:(index + 1) * height / (group.length + 1)});
       }
     }
-    const canvas = svg("svg", {viewBox:"0 0 " + width + " " + height, role:"group", "aria-label":"实验网络拓扑，点击设备查看依据"});
+    const canvas = svg("svg", {viewBox:"0 0 " + width + " " + height, role:"group", "aria-label":"实验网络拓扑，选择设备或连线查看依据"});
     canvas.style.minWidth = width + "px";
-    const active = network.explanation?.path || [];
     for (const edge of network.links) {
       const a = positions.get(edge.source), b = positions.get(edge.target); if (!a || !b) continue;
-      const lit = active.some((id,index) => index && [active[index-1], id].includes(edge.source) && [active[index-1], id].includes(edge.target));
-      const line = svg("line", {x1:a.x,y1:a.y,x2:b.x,y2:b.y,class:"map-link " + (edge.kind === "subnet" ? "inferred " : "") + (lit ? "active" : "")});
-      const title = svg("title"); title.textContent = edge.label; line.append(title); canvas.append(line);
+      const coords = {x1:a.x,y1:a.y,x2:b.x,y2:b.y};
+      const link = svg("g", {class:"map-link-control", role:"button", tabindex:"0",
+        "aria-label":edge.source + " 到 " + edge.target + " 的连线依据"});
+      const line = svg("line", {...coords,
+        class:"map-link" + (edge.kind === "subnet" ? " inferred" : ""), "data-from":edge.source, "data-to":edge.target});
+      link.append(line, svg("line", {...coords, class:"map-link-hit"}));
+      graphPress(link, () => detailLink(edge));
+      canvas.append(link);
     }
     for (const n of nodes) {
-      const fault = network.explanation?.steps.some(s => s.device === n.id && s.status === "failed");
-      const p = positions.get(n.id), g = svg("g", {class:"map-node " + (active.includes(n.id) ? "active " : "") + (fault ? "failed" : ""), tabindex:"0",role:"button","aria-label":n.id + " 查看设备依据"});
-      g.append(svg("rect", {x:p.x-51,y:p.y-28,width:102,height:56,rx:14}));
+      const p = positions.get(n.id), g = svg("g", {class:"map-node", "data-device":n.id,
+        tabindex:"0", role:"button", "aria-label":n.id + " 查看接口与设置起止点"});
+      g.append(svg("rect", {class:"map-node-hit", x:p.x-62,y:p.y-50,width:124,height:108}));
+      g.append(svg("rect", {class:"map-node-card", x:p.x-51,y:p.y-26,width:102,height:52,rx:14}));
+      g.append(svg("text", {x:p.x,y:p.y-34,"text-anchor":"middle",class:"map-node-role"}));
       const label = svg("text", {x:p.x,y:p.y+4,"text-anchor":"middle"}); label.textContent = n.id.length > 10 ? n.id.slice(0,9) + "…" : n.id; g.append(label);
       const ip = svg("text", {x:p.x,y:p.y+48,"text-anchor":"middle",class:"map-ip"}); ip.textContent = n.interfaces[0]?.address || "未提供接口地址"; g.append(ip);
-      g.addEventListener("click", () => detailNode(n.id)); g.addEventListener("keydown", event => { if (["Enter"," "].includes(event.key)) { event.preventDefault(); detailNode(n.id); } }); canvas.append(g);
+      graphPress(g, () => detailNode(n.id));
+      canvas.append(g);
     }
     host.append(canvas);
+    syncMapSelection();
   }
   function renderExplanation() {
     const panel = $("map-steps"); panel.replaceChildren();
     const result = network.explanation;
-    if (!result) { panel.append(el("p", "选择源设备和目标地址，查看接口、网关、路由与测试记录。", "section-note")); return; }
-    panel.append(el("p", {passed:"端到端测试通过",failed:"发现通信问题",needs_evidence:"继续补齐路径依据"}[result.status], "map-outcome " + result.status));
+    if (!result) {
+      panel.append(el("p", "检查路径会对照当前材料里的网关、路由、ARP 与 Ping 回显。补充复测材料后，可沿用同一组起止点再检查。", "section-note"));
+      return;
+    }
+    const status = {passed:"端到端测试通过",failed:"发现通信问题",needs_evidence:"继续补齐路径依据"}[result.status];
+    panel.append(el("p", result.source + " → " + result.target + " · " + status, "map-outcome " + result.status));
+    if (result.path.length > 1) {
+      panel.append(el("p", "材料中能定位到的设备 · " + result.path.join(" → "), "section-note"));
+    }
     const list = el("ol", undefined, "map-steps");
     for (const step of result.steps) {
-      const item = el("li", undefined, step.status); item.append(el("strong", step.device + " · " + step.title), el("p", step.detail));
+      const item = el("li", undefined, step.status);
+      item.append(button(step.device + " · " + step.title, () => detailNode(step.device), "map-step-device"), el("p", step.detail));
       if (step.evidence.length) { const d = el("details"); d.append(el("summary", "查看这一步的原文")); refs(d, step.evidence); item.append(d); }
       list.append(item);
     }
-    panel.append(list, button("让 Agent 解释这条路径", () => { showDiagnosis(); c.ask("请分析" + result.source + "到" + result.target + "的通信路径，说明问题发生在哪一步及最小修改。"); }));
+    panel.append(list, button("沿这条路径继续排障", () => {
+      showDiagnosis();
+      c.ask("请引导我核对 " + result.source + " 到 " + result.target + " 的通信。请给一个只读检查步骤，先不要给出最终答案。");
+    }));
   }
   async function preview() {
     const id = ++previewId;
@@ -310,15 +396,24 @@ window.LabWorkspace = (() => {
     renderMap();
   }
   async function trace() {
-    selectedSource = $("map-source").value; target = $("map-target").value.trim();
-    if (!target) return c.message("填写想访问的目标IP地址。", true);
+    const source = selectedSource, destination = target;
+    if (!destination) return c.message("填写想访问的目标 IP 地址。", true);
+    if (network.nodes.find(node => node.id === source)?.interfaces.some(entry => entry.address === destination)) {
+      return c.message("目标地址属于起点设备。请选择另一台设备或填写远端地址。", true);
+    }
     $("map-steps").replaceChildren(el("p", "正在核对网关、路由和测试记录…", "section-note"));
     const id = ++previewId;
     try {
-      const next = await c.api("/api/network/inspect", {materials:Object.fromEntries(c.materials), source:selectedSource, target});
+      const next = await c.api("/api/network/inspect", {materials:Object.fromEntries(c.materials), source, target:destination});
       if (id !== previewId) return;
-      network = next; draw(); renderExplanation();
-    } catch (error) { if (id === previewId) $("map-steps").replaceChildren(el("p",error.message,"map-outcome failed")); throw error; }
+      network.explanation = next.explanation;
+      syncMapSelection();
+      renderExplanation();
+    } catch (error) {
+      if (id !== previewId) return;
+      $("map-steps").replaceChildren(el("p", error.message, "map-outcome failed"));
+      throw error;
+    }
   }
   function renderMap() {
     const section = $("network-map"); $("map-count").textContent = network.nodes.length; $("map-count").hidden = !network.nodes.length;
@@ -385,28 +480,38 @@ window.LabWorkspace = (() => {
     section.append(summary);
     const layout = el("div", undefined, "map-layout"), graph = el("div", undefined, "map-graph"); graph.id = "map-graph";
     const detail = el("div", undefined, "map-detail"); detail.id = "map-detail";
-    detail.append(el("p", "点击设备查看接口地址和原文。", "section-note")); layout.append(graph,detail);
-    section.append(layout,el("p","左右滑动地图，查看其他设备。","map-pan-hint"));
-    if (network.links.length) {
-      const links = el("ul", undefined, "map-link-summary");
-      for (const edge of network.links) {
-        links.append(el("li", edge.source + " ↔ " + edge.target + " · " + (edge.kind === "declared"
-          ? "材料给出的连线" : "同网段推测 " + edge.label)));
-      }
-      section.append(links);
-      if (network.links.some(edge => edge.kind === "subnet")) {
-        section.append(el("p", "实线为材料给出的连线。虚线表示同网段推测，需核对实际接线。", "map-legend"));
-      }
-    }
+    layout.append(graph,detail);
     const form = el("form", undefined, "map-controls"), source = el("select"); source.id = "map-source"; source.setAttribute("aria-label", "源设备");
     if (!network.nodes.some(n => n.id === selectedSource)) selectedSource = network.nodes.find(n => /^PC/i.test(n.id))?.id || network.nodes[0].id;
     for (const n of network.nodes) { const option = el("option", n.id); option.value = n.id; source.append(option); } source.value = selectedSource;
     const sourcePings = network.pings.filter(p => p.test_device === selectedSource);
-    const input = field("目标IPv4地址", target || sourcePings.filter(p => !p.passed).at(-1)?.target || sourcePings[0]?.target || network.targets[0] || ""); input.id = "map-target"; input.setAttribute("list", "map-targets");
+    const ownAddresses = new Set(network.nodes.find(n => n.id === selectedSource).interfaces.map(entry => entry.address));
+    if (!target) target = sourcePings.findLast(p => !p.passed && !ownAddresses.has(p.target))?.target
+      || sourcePings.find(p => !ownAddresses.has(p.target))?.target || network.targets.find(address => !ownAddresses.has(address)) || "";
+    const input = field("目标 IPv4 地址", target); input.id = "map-target"; input.setAttribute("list", "map-targets");
     const targets = el("datalist"); targets.id = "map-targets"; for (const value of network.targets) { const o = el("option"); o.value = value; targets.append(o); }
     const send = el("button", "检查这条路径", "send-button"); send.type = "submit";
-    form.append(source,el("span", "→"),input,targets,send); form.addEventListener("submit", event => { event.preventDefault(); run(trace); }); section.append(form);
-    const steps = el("div"); steps.id = "map-steps"; section.append(steps); draw(); renderExplanation(); if (selectedNode) detailNode(selectedNode);
+    const sourceLabel = el("label", "起点", "map-field"), targetLabel = el("label", "目标", "map-field map-field-target");
+    sourceLabel.append(source); targetLabel.append(input);
+    form.append(sourceLabel, targetLabel, targets, send);
+    source.addEventListener("change", () => {
+      updateEndpoints(source.value, target);
+      detailNode(source.value);
+    });
+    input.addEventListener("input", () => updateEndpoints(selectedSource, input.value.trim()));
+    form.addEventListener("submit", event => { event.preventDefault(); run(trace); });
+    section.append(form, el("p", "点击设备可选起点或接口地址，点击连线可看来源。", "section-note"), layout,
+      el("p", "左右滑动可查看其他设备。", "map-pan-hint"));
+    if (network.links.length) {
+      const caption = "实线为材料给出的连线。高亮显示材料支持的通信路径。";
+      section.append(el("p", caption + (network.links.some(edge => edge.kind === "subnet")
+        ? " 虚线为同网段推测。" : ""), "map-legend"));
+    }
+    const steps = el("div"); steps.id = "map-steps"; steps.setAttribute("aria-live", "polite");
+    section.append(steps);
+    draw();
+    detailNode(network.nodes.some(n => n.id === selectedNode) ? selectedNode : selectedSource);
+    renderExplanation();
   }
   function init(adapter) {
     c = adapter; actor = tabStorage("labagent-actor") || storage("labagent-actor") || ""; memberId = tabStorage("labagent-member") || crypto.randomUUID(); tabStorage("labagent-member",memberId);
@@ -449,7 +554,7 @@ window.LabWorkspace = (() => {
       room_id:room.id, room_revision:room.revision, room_actor:getActor()});
     if (room.session) input.session_id = room.session.session_id; else delete input.session_id;
   }
-  function leave() { clearInterval(pollTimer); ++roomEpoch; ++previewId; room = null; base = null; conflict = null; seenResult = ""; challenge = null; selectedNode = ""; target = ""; renderRoom(); renderConflict(); $("challenge-answers").replaceChildren(); showDiagnosis(); }
+  function leave() { clearInterval(pollTimer); ++roomEpoch; ++previewId; room = null; base = null; conflict = null; seenResult = ""; challenge = null; selectedNode = ""; selectedSource = ""; target = ""; renderRoom(); renderConflict(); $("challenge-answers").replaceChildren(); showDiagnosis(); }
   return {init,start,changed,preview,sessionUrl,prepareDiagnosis,leave,resultsAvailable,showDiagnosis,
     reviewDiagnosis,readEnspTopology,replaceTopologyImage,removeTopologyImage:name => replaceTopologyImage(name)};
 })();
