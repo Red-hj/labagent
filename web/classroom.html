@@ -67,11 +67,37 @@
           </div>
         </div>
         <div class="toolbar-actions">
-          <a href="/" id="pair-link" class="secondary-btn btn-link">去首页配对 MCP 电脑 ↗</a>
+          <a id="start-helper" class="secondary-btn btn-link" hidden>开始实验</a>
+          <button id="open-pairing" type="button" class="secondary-btn" aria-controls="classroom-pairing" aria-expanded="false" hidden>连接实验电脑</button>
           <button id="watch-button" type="button" class="primary" disabled>开启实时监测</button>
           <a id="practice-link" href="/live-lab" class="ghost-btn btn-link" hidden>返回自主练习</a>
         </div>
       </div>
+
+      <section id="watch-authorization" class="panel classroom-pairing" aria-labelledby="watch-authorization-title" hidden>
+        <h2 id="watch-authorization-title">授权实验监测</h2>
+        <p id="watch-authorization-project" hidden></p>
+        <p id="watch-authorization-description">允许这台电脑连接当前账号，并开始监测当前任务。请确认这是本机连接助手打开的页面。</p>
+        <div class="inline"><button id="approve-watch" type="button" class="primary">允许连接并监测</button></div>
+      </section>
+
+      <section id="classroom-pairing" class="panel classroom-pairing" aria-labelledby="pairing-title" hidden>
+        <h2 id="pairing-title">连接实验电脑</h2>
+        <p id="pairing-targets"></p>
+        <ol>
+          <li><a href="/api/lab/connector" download>下载 Windows 连接包</a>，解压后运行一次 <code>install-helper.cmd</code>，即可从课堂页开始实验。</li>
+          <li>首次选择 eNSP 拓扑并授权后，下次进入同一任务会自动打开对应项目。</li>
+          <li>点击「允许连接并监测」，连接成功后自动采集。也可运行 <code>connect.cmd</code> 并使用下方连接码配对。</li>
+        </ol>
+        <div class="inline">
+          <button id="generate-pairing" type="button" class="primary">生成连接码</button>
+          <div id="pairing-code-row" class="inline" hidden>
+            <code id="classroom-pairing-code" aria-label="连接码"></code>
+            <button id="copy-pairing" type="button">复制</button>
+          </div>
+        </div>
+        <p id="pairing-status" role="status"></p>
+      </section>
 
       <div id="mcp-telemetry-bar" class="mcp-telemetry-bar" aria-label="MCP 设备采集遥测">
         <span class="telemetry-pill is-proto">MCP · device_exec / ping</span>

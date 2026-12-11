@@ -25,11 +25,30 @@ window.LabDevices = (() => {
       ask:(text, type) => { dialog.close(); options.ask(text, type); }
     });
     let previous = "", devicesLabel = "", watchRequest = 0;
-    async function syncWatch(enabled) {
+    let statusTimer, checkingStatus = false, previousSignIn = null;
+    function scheduleStatus() {
+      clearTimeout(statusTimer);
+      if (!window.LabPersonal.signedIn() || document.visibilityState === "hidden") return;
       const bridge = controller.getSnapshot().bridge;
+      statusTimer = setTimeout(() => void syncStatus(), bridge?.state === "waiting" ? 3500 : bridge ? 8000 : 12000);
+    }
+    async function syncStatus() {
+      if (checkingStatus || !window.LabPersonal.signedIn() || document.visibilityState === "hidden") return;
+      checkingStatus = true;
+      try { await controller.loadTools(true); }
+      finally { checkingStatus = false; scheduleStatus(); }
+    }
+    async function syncWatch(enabled) {
+      const {bridge, tools} = controller.getSnapshot();
       if (bridge?.state !== "online") return;
       const request = ++watchRequest;
       watch.disabled = true; note.textContent = "";
+      if (tools.some(tool => tool.bridge_id === bridge.id && tool.function.name === "lab_workspace_read_file") &&
+          !tools.some(tool => tool.bridge_id === bridge.id && tool.function.parameters.properties.command)) {
+        watch.checked = false;
+        note.textContent = "当前连接提供实验目录材料。";
+        return;
+      }
       try {
         const result = enabled === undefined
           ? await options.api("/api/classroom/student?code=practice")
@@ -48,11 +67,14 @@ window.LabDevices = (() => {
       const state = controller.getSnapshot();
       const online = state.bridge?.state === "online";
       const pending = state.phase === "pairing" || state.bridge?.state === "waiting";
-      const next = online ? "online" : pending ? "waiting" : "none";
+      const next = online ? "online" : pending ? "waiting" : state.bridge?.state === "offline" ? "offline" : "none";
+      const signedIn = window.LabPersonal.signedIn();
+      const entryLabel = {online:"已连电脑", waiting:"连接中", offline:"电脑离线", none:"连接电脑"}[next];
       entry.dataset.state = next;
       entry.disabled = state.phase === "pairing";
       entry.setAttribute("aria-controls", online ? popover.id : dialog.id);
-      get("devices-entry-label").textContent = online ? "已连电脑" : pending ? "连接中" : "连接电脑";
+      get("devices-entry-label").textContent = entryLabel;
+      entry.title = entryLabel;
       dialog.dataset.mode = online ? "checks" : "pair";
       get("devices-title").textContent = online ? "设备检查" : "连接本地实验电脑";
       get("devices-subtitle").hidden = online;
@@ -60,14 +82,14 @@ window.LabDevices = (() => {
         popover.hidePopover();
         if (previous === "online") { ++watchRequest; watch.checked = false; watch.disabled = true; }
       }
-      const names = online ? [...new Set((state.tools || [])
-        .filter(tool => tool.bridge_id === state.bridge.id)
-        .flatMap(tool => tool.function.parameters.properties.device?.enum || []))] : [];
+      const connected = online ? (state.tools || []).filter(tool => tool.bridge_id === state.bridge.id) : [];
+      const names = online ? [...new Set([...(state.bridge.devices || []),
+        ...connected.flatMap(tool => tool.function.parameters.properties.device?.enum || [])])] : [];
+      const files = connected.find(tool => tool.function.name === "lab_workspace_read_file")?.function.parameters.properties.file?.enum || [];
+      if (files.length) names.push(`本机实验文件 ${files.length} 份`);
       const label = names.join("、");
-      const context = get("device-context");
-      context.hidden = !online;
-      context.textContent = online ? (label ? `已连接本地终端（${label}），可直接提问` : "实验电脑已连接，可查看设备检查") : "";
       if (label !== devicesLabel || next !== previous) {
+        get("device-context").textContent = online && label ? `${entryLabel} · ${label}` : entryLabel;
         devicesLabel = label;
         const list = get("device-status-list");
         list.replaceChildren(...(names.length ? names : ["等待连接器上报设备"]).map(name => {
@@ -78,7 +100,9 @@ window.LabDevices = (() => {
       }
       if (online && previous === "waiting" && dialog.open) dialog.close();
       get("disconnect-device-popover").disabled = !online || state.busy || state.phase !== "idle";
+      if (previous !== next || previousSignIn !== signedIn) scheduleStatus();
       previous = next;
+      previousSignIn = signedIn;
     };
     controller.subscribe(showStatus);
     showStatus();
@@ -86,7 +110,7 @@ window.LabDevices = (() => {
       if (controller.getSnapshot().bridge?.state === "online") {
         const opening = !popover.matches(":popover-open");
         popover.togglePopover(opening);
-        if (opening) void syncWatch();
+        if (opening) { void syncWatch(); void syncStatus(); }
       } else open();
     });
     popover.addEventListener("toggle", event => {
@@ -103,6 +127,10 @@ window.LabDevices = (() => {
     get("devices-close").addEventListener("click", () => dialog.close());
     dialog.addEventListener("close", () => {
       entry.setAttribute("aria-expanded", "false"); entry.focus();
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") clearTimeout(statusTimer);
+      else void syncStatus();
     });
     if (window.LabPersonal.signedIn()) void controller.loadTools();
   }

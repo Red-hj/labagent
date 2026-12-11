@@ -39,10 +39,12 @@ class ConnectorPackageTests(unittest.TestCase):
                 unpacked = Path(temp) / "unpacked"
                 with ZipFile(BytesIO(archive)) as package:
                     self.assertEqual(set(package.namelist()), {
-                        "connect.cmd", "README.txt", "labagent/__init__.py", "labagent/connectivity.py",
-                        "labagent/device_console.py", "labagent/mcp_client.py", "labagent/observation_text.py",
-                        "scripts/device_mcp.py", "scripts/connect_lab.py"})
+                        "connect.cmd", "start-lab.cmd", "install-helper.cmd", "README.txt", "connector-site.txt", "labagent/__init__.py", "labagent/connectivity.py",
+                        "labagent/device_console.py", "labagent/local_materials.py", "labagent/mcp_client.py", "labagent/observation_text.py",
+                        "labagent/project_binding.py", "scripts/device_mcp.py", "scripts/connect_lab.py", "scripts/launch_lab.py"})
                     package.extractall(unpacked)
+                site = f"http://127.0.0.1:{server.server_port}"
+                self.assertEqual((unpacked / "connector-site.txt").read_text(encoding="utf-8"), site)
                 setup = subprocess.run([sys.executable, "-X", "utf8", "-B", "scripts/connect_lab.py", "--setup"],
                     input="R1\n127.0.0.1\n2000\n10.2.2.2\n\n", cwd=unpacked, capture_output=True, text=True,
                     encoding="utf-8", timeout=8)
@@ -54,6 +56,24 @@ class ConnectorPackageTests(unittest.TestCase):
                 self.assertIn("display ip interface brief", catalog.stdout)
                 self.assertIn("ping -c 5 10.2.2.2", catalog.stdout)
                 self.assertIn("自检通过", catalog.stdout)
+                bridge = server.lab_bridge.create("package-test", "测试电脑")
+                start_connector = """
+import getpass, runpy, sys
+getpass.getpass = lambda _: input()
+connector = runpy.run_path('scripts/connect_lab.py')
+post = connector['Website'].post
+def post_until_paired(self, path, data):
+    if path == '/api/lab/agent/poll':
+        raise KeyboardInterrupt
+    return post(self, path, data)
+connector['Website'].post = post_until_paired
+sys.exit(connector['main']())
+"""
+                pair = subprocess.run([sys.executable, "-X", "utf8", "-B", "-c", start_connector],
+                    input=bridge["code"] + "\n", cwd=unpacked, capture_output=True, text=True, encoding="utf-8", timeout=8)
+                self.assertEqual(pair.returncode, 0, pair.stderr)
+                self.assertIn(f"连接网站：{site}", pair.stdout)
+                self.assertEqual(server.lab_bridge.status("package-test")["state"], "online")
             finally:
                 server.shutdown()
                 thread.join(timeout=2)

@@ -27,7 +27,7 @@ function ToolForm({tool, disabled, onCollect}: {tool:LabTool; disabled:boolean; 
     </div>
     <div className="device-tool-fields">
     {Object.entries(tool.function.parameters.properties).map(([key, definition]) => <label key={key}>
-      {key === "command" ? "检查内容" : key === "device" ? "实验设备" : key}
+      {key === "command" ? "检查内容" : key === "device" ? "实验设备" : key === "file" ? "本机实验文件" : key}
       <select value={values[key]} disabled={disabled} onChange={event => setValues({...values, [key]:event.target.value})}>
         {definition.enum.map(value => <option key={value} value={value}>{value}</option>)}
       </select>
@@ -50,7 +50,7 @@ function PairingSteps({state, controller, disabled}: {state:LabState; controller
   return <div className="connection-pairing">
     <div className="pairing-step">
       <span className="pairing-step-number" aria-hidden="true">1</span>
-      <div><h3>运行端侧助手</h3><p>在实验电脑解压连接包，双击 <code>connect.cmd</code>。</p>
+      <div><h3>运行端侧助手</h3><p>解压连接包后，可把实验目录拖到 <code>start-lab.cmd</code>，或双击 <code>connect.cmd</code> 连接已配置的设备。</p>
       <a href="/api/lab/connector" download>下载端侧助手<Icon name="download"/></a></div>
     </div>
     <div className="pairing-step">
@@ -88,11 +88,7 @@ export function LabConnectionView({state, controller}: {state:LabState; controll
   const disabled = state.busy || state.phase !== "idle";
   const online = state.bridge?.state === "online";
   const waiting = state.bridge?.state === "waiting";
-  useEffect(() => {
-    if (!waiting || state.busy) return;
-    const timer = window.setInterval(() => { void controller.loadTools(); }, 3500);
-    return () => window.clearInterval(timer);
-  }, [waiting, state.bridge?.id, state.busy, controller]);
+  const offline = state.bridge?.state === "offline";
   return <div className="device-module">
     {online ? <div className="connected-details">
       <div className="connected-details-title"><strong>{state.bridge?.name}已连接</strong>
@@ -100,8 +96,10 @@ export function LabConnectionView({state, controller}: {state:LabState; controll
       </div>
       <a href="/live-lab">打开实时实验</a>
     </div> : <PairingSteps state={state} controller={controller} disabled={disabled}/>}
-    <div className={"device-notice" + (state.error ? " is-error" : "")} hidden={state.phase === "idle" && !state.error && !state.checkReady && !waiting}
-      role={state.error ? "alert" : "status"}><p id="lab-note">{waiting && state.phase === "idle" && !state.error ? "等待端侧助手配对，连接成功后会自动关闭窗口。" : state.message}</p></div>
+    <div className={"device-notice" + (state.error ? " is-error" : "")} hidden={state.phase === "idle" && !state.error && !state.checkReady && !waiting && !offline}
+      role={state.error ? "alert" : "status"}><p id="lab-note">{!state.error && state.phase === "idle" && offline ?
+        "保持原连接助手运行，恢复后网页会自动显示设备。若助手已退出，请重新打开并授权。" :
+        waiting && state.phase === "idle" && !state.error ? "等待端侧助手配对，连接成功后会自动关闭窗口。" : state.message}</p></div>
     {state.warnings.length > 0 && <p className="device-warning" role="status">{state.warnings.join("；")}</p>}
     {(online || state.tools.length > 0) && <section className="device-checks" aria-label="设备检查">
       <button id="lab-check-step" type="button" className="device-primary device-check-ready" hidden={!state.checkReady} disabled={disabled} onClick={controller.check}>用刚采集的输出核对这一步<Icon name="arrow"/></button>

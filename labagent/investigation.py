@@ -26,7 +26,7 @@ from .diagnostic_planner import PLAN_TOOL, validate_plan
 from .operation_history import HISTORY_TOOL, inspect_history, model_history
 from .repair_lab import REPAIR_TOOL, compare_run, discover_runs
 from .network_map import PATH_TOOL, build_map, explain_path
-from .observation_text import observation_material
+from .observation_text import LOCAL_FILE_TOOL, observation_material
 from .learning import policy as learning_policy, STEP_TOOL, validate_step
 from .investigation_prompts import system_instructions
 from .tool_workflow import run_tool_workflow
@@ -593,13 +593,15 @@ def _run_investigator(payload, sources, previous=None, completion=None, *, conve
                     else:
                         source_id = "mcp:" + str(sum(key.startswith("mcp:") for key in sources) + 1)
                     lines = text.splitlines()
-                    sources[source_id] = {"source_id": source_id, "device": material, "kind": "command_output",
-                        "command": observed["command"], "text": text, "lines": lines, "collected": True}
+                    is_file = name == LOCAL_FILE_TOOL
+                    sources[source_id] = {"source_id": source_id, "device": material,
+                        "kind": "submitted_material" if is_file else "command_output",
+                        "command": "" if is_file else observed["command"], "text": text, "lines": lines, "collected": True}
                     payload["configs"][material] = text
                     seen.update((source_id, line) for line in range(1, len(lines) + 1))
                     observation = {"source_id": source_id, "device": observed["device"], "material": material,
                         "command": observed["command"], "lines": [{"line": i, "text": row} for i, row in enumerate(lines, 1)],
-                        "source": "mcp_device_observation", "observed_at": observed_at}
+                        "source": "local_experiment_file" if is_file else "mcp_device_observation", "observed_at": observed_at}
                 else:
                     observation, terminal = execute_tool(name, args, payload, sources, seen, previous_materials=previous_materials, checked_pings=latest_pings,
                                                          required_targets=(previous or {}).get("verification_targets"), diagnostic_context=diagnostic_context)

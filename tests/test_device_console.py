@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from labagent.device_console import (ConsoleError, DEFAULT_COMMANDS, MAX_OUTPUT,
-    TelnetStream, read_command, terminal_text, validate_devices)
+    TelnetStream, ensp_console_ports, read_command, terminal_text, validate_devices)
 from labagent.lab_bridge import LabBridge
 from labagent.mcp_client import LabMCPTools, MCPError
 from scripts.connect_lab import configure_console, execute_job, main
@@ -46,6 +46,19 @@ class TranscriptSocket:
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_ensp_topology_reads_utf16_ports_and_rejects_duplicate_consoles(self):
+        folder = ROOT / "runtime/tests"
+        folder.mkdir(parents=True, exist_ok=True)
+        body = '<topo><devices><dev name="R1" com_port="2000"/><dev name="CLOUD1" com_port="0"/>{}</devices></topo>'
+        with tempfile.TemporaryDirectory(dir=folder) as temp:
+            file = Path(temp) / "lab.topo"
+            file.write_text('<?xml version="1.0" encoding="UNICODE"?>' + body.format(""), encoding="utf-16")
+            self.assertEqual(ensp_console_ports(file), {"R1": {**DEVICE, "commands": DEFAULT_COMMANDS,
+                                                                "verify_prompt": True}})
+            file.write_text(body.format('<dev name="R2" com_port="2000"/>'), encoding="utf-8")
+            with self.assertRaisesRegex(ConsoleError, "端口重复"):
+                ensp_console_ports(file)
+
     def test_fragmented_telnet_negotiation_suboptions_and_echo_do_not_leak_into_output(self):
         sent, result = [], bytearray()
         stream = TelnetStream(sent.append)
@@ -74,6 +87,13 @@ class ProtocolTests(unittest.TestCase):
 
 
 class ConsoleTests(unittest.TestCase):
+    def test_topology_mapping_checks_even_an_unknown_router_name_before_sending_command(self):
+        transcript = TranscriptSocket(chunks=[b"<unexpected-router>"])
+        with patch("labagent.device_console.socket.create_connection", return_value=transcript):
+            with self.assertRaisesRegex(ConsoleError, "unexpected-router"):
+                read_command({**DEVICE, "verify_prompt": True}, COMMAND, target="R1", lab_devices=("R1", "R2"))
+        self.assertEqual(transcript.sent, [])
+
     def read(self, transcript, **kwargs):
         with patch("labagent.device_console.socket.create_connection", return_value=transcript):
             return read_command(DEVICE, COMMAND, **kwargs)

@@ -34,7 +34,7 @@ from .rooms import Rooms, RoomConflict
 from .personal import Personal, SignInError, COOKIE, LIFETIME
 from .lab_bridge import LabBridge
 from .classroom import Classroom, DEFAULT, ENSP_SAMPLE, PRACTICE, usable_observation, watch_plan
-from .observation_text import observation_material, safe_text
+from .observation_text import LOCAL_FILE_TOOL, observation_material, safe_text
 from .tasks import Tasks
 from .task_control import task_control, check_cancelled, DiagnosisCancelled
 
@@ -186,7 +186,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(task or {"error": "任务不存在"}, 200 if task else 404)
         if path == "/api/lab/connector":
             from .connector_package import build_connector_package
-            content = build_connector_package()
+            port = self.server.server_port
+            host = self.headers.get("Host", "").lower()
+            local_site = f"http://127.0.0.1:{port}" if host in {f"127.0.0.1:{port}", f"localhost:{port}"} else None
+            content = build_connector_package(self.server.public_url or local_site)
             self.send_response(200)
             self.send_header("Content-Type", "application/zip")
             self.send_header("Content-Disposition", 'attachment; filename="labagent-connector.zip"')
@@ -380,6 +383,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"code": classroom.join(owner, code)})
         if path == "/api/classroom/review":
             classroom.review(user, code, payload.get("student"), payload.get("score"), payload.get("feedback", ""))
+        elif path == "/api/classroom/authorize-watch":
+            if payload.get("monitor") is False:
+                bridge.approve_watch(owner, payload.get("request"), code, None, None)
+                return self.reply({"approved": True})
+            assignment = classroom.assignment(owner, code)
+            ping_targets = {}
+            for goal in assignment["goals"]:
+                if goal["kind"] == "reachability":
+                    ping_targets.setdefault(goal["device"].casefold(), []).append(goal["target"])
+            bridge.approve_watch(owner, payload.get("request"), code, partial(watch_plan, assignment),
+                                 partial(classroom.record_watch, owner, code, True), ping_targets=ping_targets)
+            return self.reply({"approved": True})
         elif path == "/api/classroom/watch":
             assignment = classroom.assignment(owner, code)
             if payload.get("enabled") is True:
@@ -476,6 +491,11 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(payload, dict):
                 raise ValueError("连接请求须为对象")
             if path.endswith("/claim"):
+                if "authorization" in payload:
+                    with self.server.workspace.gate.activity():
+                        return self.reply(self.server.lab_bridge.claim_approved_watch(
+                            payload["authorization"], payload.get("tools"), payload.get("watch_devices"),
+                            prepare=payload.get("prepare") is True))
                 return self.reply(self.server.lab_bridge.claim(payload.get("code"), payload.get("tools"), payload.get("watch_devices")))
             auth = self.headers.get("Authorization", "")
             token = auth[7:] if auth.startswith("Bearer ") else ""
@@ -605,7 +625,8 @@ class Handler(BaseHTTPRequestHandler):
                             raise ValueError("请选择当前实验已开放的检查")
                         observed = lab.execute(tool, payload.get("arguments", {}))
                 name, text, observed_at = observation_material(tool, observed)
-                return self.reply({"materials": {name: text}, "source": "mcp_device_observation",
+                source = "local_experiment_file" if tool == LOCAL_FILE_TOOL else "mcp_device_observation"
+                return self.reply({"materials": {name: text}, "source": source,
                     "observed_at": observed_at})
             if path in ("/api/memories", "/api/account/memory"):
                 if not user:
@@ -677,13 +698,25 @@ class Handler(BaseHTTPRequestHandler):
             for recording in payload.get("recordings", []):
                 if not self.can_read("recording", recording):
                     raise ValueError("图片或录屏不属于本次排查")
-            from .learning import solution_allowed, COOKIE as LEARNING_COOKIE
-            if payload.get("diagnostic_mode") == "open_network" and (os.environ.get("LABAGENT_GUIDED_WORKFLOW") == "1" or "learning" in payload):
+            history = self.store.history(session) if session and path != "/api/fingerprint" else None
+            if session and path != "/api/fingerprint":
+                if not history:
+                    raise ValueError("会话不存在，请开始新实验")
+                if history["attempts"][-1]["input"].get("diagnostic_mode", "ospf_rules") != payload.get("diagnostic_mode", "ospf_rules"):
+                    raise ValueError("切换排查模式时请开始新实验")
+            from .learning import asks_for_answer, asks_for_guidance, solution_allowed, COOKIE as LEARNING_COOKIE
+            wants_guidance = asks_for_guidance(payload)
+            guided_history = history and any("learning" in attempt["input"] or asks_for_guidance(attempt["input"])
+                                             for attempt in history["attempts"])
+            if payload.get("diagnostic_mode") == "open_network" and (
+                    os.environ.get("LABAGENT_GUIDED_WORKFLOW") == "1" or "learning" in payload or wants_guidance or guided_history):
                 learning = payload.get("learning", {"level": 1})
                 if not isinstance(learning, dict):
                     raise ValueError("learning必须为对象")
                 # Browser flags and a token copied from another account cannot grant access.
                 learning = {"level": learning.get("level", 1)}
+                if wants_guidance and learning["level"] == 3:
+                    learning["level"] = 2
                 if learning["level"] == 3:
                     cookies = SimpleCookie(self.headers.get("Cookie", ""))
                     token = cookies[LEARNING_COOKIE].value if LEARNING_COOKIE in cookies else ""
@@ -693,6 +726,9 @@ class Handler(BaseHTTPRequestHandler):
                         raise SignInError("完整解答需要老师授权，请先使用逐步提示", 403)
                     learning["access_token"] = token
                 payload["learning"] = learning
+                if path != "/api/fingerprint" and learning["level"] in (1, 2) and asks_for_answer(payload):
+                    return self.reply({"code": "guided_answer_locked",
+                        "error": "当前会话使用逐步提示。可以继续问该核对哪个字段、怎么看回显，或使用老师授权的解答入口。"}, 403)
             payload.pop("personal_memory", None)
             shared_room = payload.get("room_id") or self.server.personal.session_room(session)
             if payload.get("diagnostic_mode") == "open_network":
@@ -704,26 +740,24 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("request_id格式错误")
             if path == "/api/fingerprint":
                 return self.reply({"config_fingerprint": fingerprint(payload)})
-            if session:
-                history = self.store.history(session)
-                if not history:
-                    raise ValueError("会话不存在，请开始新实验")
-                if history["attempts"][-1]["input"].get("diagnostic_mode", "ospf_rules") != payload.get("diagnostic_mode", "ospf_rules"):
-                    raise ValueError("切换排查模式时请开始新实验")
             if path == "/api/diagnose/stream" and task_id and self.server.tasks.get(task_id):
                 if self.accessible_task(task_id):
                     return self.reply({"code": "task_exists", "error": "请求已存在，请恢复任务状态"}, 409)
                 return self.reply({"error": "任务标识已使用"}, 409)
             if not self.server.diagnosis_slots.acquire(blocking=False):
                 return self.reply({"error": "当前正在处理其他诊断，请稍后重试"}, 429)
+            lab_owner = None
+            if user and not shared_room and payload.get("diagnostic_mode") == "open_network":
+                bridge = self.server.lab_bridge.status(user["id"])
+                if bridge and bridge["state"] == "online":
+                    lab_owner = user["id"]
             if path == "/api/diagnose/stream":
-                return self.stream_diagnosis(payload, session, room_id=shared_room,
-                    lab_owner=user["id"] if user and not shared_room and self.server.diagnosis_backend == "agentarts" else None,
+                return self.stream_diagnosis(payload, session, room_id=shared_room, lab_owner=lab_owner,
                     owner=user["id"] if user else None, task_id=task_id)
             try:
                 key = shared_room or session or "new"
                 with self.server.session_locks[hash(key) % len(self.server.session_locks)], progress_to(None, session_id=session):
-                    result = self.server.run_diagnosis(payload, **({"lab_owner": user["id"]} if user and not shared_room and self.server.diagnosis_backend == "agentarts" else {}))
+                    result = self.server.run_diagnosis(payload, **({"lab_owner": lab_owner} if lab_owner else {}))
                     self.reply(self.save_result(payload, result))
             finally:
                 self.server.diagnosis_slots.release()
@@ -740,6 +774,8 @@ class Handler(BaseHTTPRequestHandler):
             self.server.write_log(traceback.format_exc(), error=True)
 
     def save_result(self, payload, result):
+        from .learning import check_guided_reply
+        check_guided_reply(payload, result)
         execution = execution_summary(result)
         if execution is not None:
             result["execution"] = execution
@@ -981,7 +1017,8 @@ def create_server(port=8765, database=None, *, host="127.0.0.1", public_url=None
         if payload.get("diagnostic_mode") == "open_network":
             history = store.history(payload["session_id"]) if payload.get("session_id") else None
             return run_open_workflow(payload, server.workflow_database,
-                                     previous_attempt=history["attempts"][-1] if history else None)
+                                     previous_attempt=history["attempts"][-1] if history else None,
+                                     lab_tools=server.lab_bridge.local_tools(lab_owner))
         return run_workflow(payload, server.workflow_database)
 
     server.run_diagnosis = run_diagnosis

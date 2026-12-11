@@ -82,7 +82,49 @@ STEP_TOOL = {"type": "function", "function": {"name": "submit_learning_step",
         "additionalProperties": False}}}
 
 WRITE_COMMAND = re.compile(r"(?im)\b(?:undo\s+(?:shutdown|network|ip|ospf)\b|"
-    r"ip\s+(?:address|route(?:-static)?)\s+\d|router\s+ospf\s+\d|ospf\s+\d|network\s+\d|no\s+shutdown\b)")
+    r"ip\s+(?:address|route(?:-static)?|default-gateway)\s+\d|router\s+ospf\s+\d|ospf\s+\d|network\s+\d|"
+    r"(?:gateway-list|default-router)\s+\d|no\s+shutdown\b)")
+ADDRESS_FIX = re.compile(r"(?:改(?:为|成)|设(?:置)?为|配置为|填入|填成|正确(?:的)?(?:网关|地址|值)(?:是|为|应为))"
+                         r"\s*[：:=]?\s*(?:\d{1,3}\.){3}\d{1,3}")
+GUIDANCE_REQUEST = re.compile(r"(?:不要|别|不用|暂不|先不)\s*(?:直接\s*)?"
+    r"(?:给(?:出|我)?|告诉(?:我)?|说出?|透露|公布|提供|输出)\s*"
+    r"(?:(?:最终|完整|正确|标准|参考)的?\s*){0,2}(?:答案|解答|修复配置)"
+    r"|关键答案先让我自己判断|只(?:给|要)提示")
+ANSWER_REQUEST = re.compile(r"(?:给(?:出|我)?|告诉(?:我)?|发给我|说出?|公布|提供|输出|展示)\s*"
+    r"(?:(?:最终|完整|正确|标准|参考)的?\s*){0,2}(?:答案|解答|完整配置|修复命令)"
+    r"|(?:把|将)(?:(?:最终|完整|正确|标准|参考)的?)?(?:答案|解答)(?:直接)?(?:告诉我|发给我|写出来)")
+
+
+def _turn_text(payload):
+    interaction = payload.get("interaction")
+    text = interaction.get("message") if isinstance(interaction, dict) else payload.get("question")
+    return text if isinstance(text, str) else ""
+
+
+def asks_for_guidance(payload):
+    return bool(GUIDANCE_REQUEST.search(_turn_text(payload)))
+
+
+def asks_for_answer(payload):
+    return bool(ANSWER_REQUEST.search(GUIDANCE_REQUEST.sub("", _turn_text(payload))))
+
+
+def _contains_config_answer(text):
+    plain = text.replace("`", "").replace("*", "")
+    return WRITE_COMMAND.search(plain) or ADDRESS_FIX.search(plain)
+
+
+def check_guided_reply(payload, result):
+    learning = payload.get("learning")
+    if payload.get("diagnostic_mode") != "open_network" or not learning or learning["level"] >= 3:
+        return
+    investigation = result.get("investigation", {})
+    step = investigation.get("learning") or {}
+    fields = [result.get("hint", ""), investigation.get("summary", ""), investigation.get("reply", ""),
+              *investigation.get("steps", []), *(step.get(key, "") for key in
+              ("current_step", "explanation", "action", "expected_observation", "question"))]
+    if any(_contains_config_answer(field) for field in fields if isinstance(field, str)):
+        raise ValueError("这轮生成了具体修复配置，未作为提示发送。请继续问当前该核对哪个字段或怎样检查。")
 
 
 READ_CHECK = re.compile(
@@ -99,7 +141,7 @@ def instructions(active, previous=None):
         "学生仍不懂时换一种解释或把动作拆小，不能原样重复；学生操作有进展时明确说明这一步有什么变化。"
         "不要根据‘做了’就判通过，也不要把一次Ping成功当全部实验完成；completed仅在原实验目标工具全部通过时使用。"
         + {1: " 当前为第1级：给检查方向、概念解释或一条只读观察命令；不直接点明最终故障答案、目标配置值或修复命令。",
-           2: " 当前为第2级：详细解释当前一步的操作入口、命令视图及只读检查方法；可用留空模板让学生填写关键值，不直接给完整修复配置或替学生完成推理。",
+           2: " 当前为第2级：详细解释当前一步的操作入口、命令视图及只读检查方法；可用留空模板让学生填写关键值，不给出修复后的实际参数或配置。",
            3: " 当前已有服务端解答授权：可以给当前卡点的明确答案和具体命令，同时解释依据和验证方法；仍按当前一步推进，不编造操作结果。"}[level]
         + " 上一轮学习进度：" + json.dumps((previous or {}).get("learning", {}), ensure_ascii=False))
 
@@ -117,7 +159,7 @@ def validate_step(args, active, cite, context):
     if not isinstance(args["evidence"], list) or len(args["evidence"]) > 4:
         raise ValueError("每步最多4条材料依据")
     evidence = [cite(item) for item in args["evidence"]]
-    if active["level"] < 3 and WRITE_COMMAND.search("\n".join(args[key] for key in keys - {"evidence"})):
+    if active["level"] < 3 and _contains_config_answer("\n".join(args[key] for key in keys - {"evidence"})):
         raise ValueError("当前为逐步提示，请改为只读检查或留空练习，不下发修复命令")
     if active["level"] < 3 and len(READ_CHECK.findall(args["action"])) > 1:
         raise ValueError("当前引导只保留一条检查命令。把其他检查留到学生回报后，并写清这一条要观察什么")

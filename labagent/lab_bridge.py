@@ -5,12 +5,26 @@ account/session access. Connections and unfinished requests expire on restart.
 """
 import copy
 from contextlib import contextmanager
+from functools import partial
+from hashlib import sha256
 import re
 import secrets
 import threading
 import time
 
 from .mcp_client import MCPError
+from .observation_text import LOCAL_FILE_TOOL
+
+
+class WorkstationTools:
+    def __init__(self, tools, collect):
+        self.tools = tools
+        self.bindings = {tool["function"]["name"] for tool in tools}
+        self.warnings = []
+        self._collect = collect
+
+    def execute(self, name, arguments):
+        return self._collect(name, arguments)
 
 
 class LabBridge:
@@ -18,6 +32,7 @@ class LabBridge:
         self.clock = clock
         self.condition = threading.Condition()
         self.connections = {}
+        self.approvals = {}
         self.runtime_grants = {}
 
     def _drop(self, bridge_id):
@@ -31,29 +46,49 @@ class LabBridge:
         self.condition.notify_all()
 
     def _expire(self):
+        now = self.clock()
+        for owner, approval in list(self.approvals.items()):
+            if approval["expires"] <= now:
+                self.approvals.pop(owner)
         for bridge_id, bridge in list(self.connections.items()):
-            if bridge["expires"] <= self.clock():
+            if bridge["expires"] <= now:
                 self._drop(bridge_id)
+
+    def _replace(self, owner, name, **settings):
+        # Called with the condition held. One workstation per account keeps the destination unambiguous.
+        for bridge_id, bridge in list(self.connections.items()):
+            if bridge["owner"] == owner:
+                self._drop(bridge_id)
+        bridge_id = secrets.token_hex(16)
+        self.connections[bridge_id] = {"owner": owner, "name": name, "code": None, "token": None,
+            "last_seen": 0, "tools": [], "jobs": {}, "watch_lock": threading.Lock(), **settings}
+        return bridge_id
 
     def create(self, owner, name):
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 60:
             raise MCPError("请填写实验电脑名称（最多60字）")
         with self.condition:
             self._expire()
-            # One active workstation per account keeps the destination unambiguous.
-            for bridge_id, bridge in list(self.connections.items()):
-                if bridge["owner"] == owner:
-                    self._drop(bridge_id)
-            bridge_id, code = secrets.token_hex(16), secrets.token_hex(8).upper()
-            self.connections[bridge_id] = {"owner": owner, "name": name.strip(),
-                "code": code, "expires": self.clock() + 300, "token": None,
-                "last_seen": 0, "tools": [], "jobs": {}, "watch_lock": threading.Lock()}
+            self.approvals.pop(owner, None)
+            code = secrets.token_hex(8).upper()
+            bridge_id = self._replace(owner, name.strip(), code=code, expires=self.clock() + 300)
             return {"id": bridge_id, "code": code, "expires_in": 300}
+
+    def approve_watch(self, owner, request_id, scope, build_plan, on_change, *, ping_targets=None):
+        if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{64}", request_id):
+            raise MCPError("授权请求无效，请重新打开实验连接助手")
+        with self.condition:
+            self._expire()
+            if any(bridge.get("approval") == request_id for bridge in self.connections.values()) or any(
+                    other != owner and approval["request"] == request_id for other, approval in self.approvals.items()):
+                raise MCPError("本次授权请求已使用，请重新打开实验连接助手")
+            self.approvals[owner] = {"request": request_id, "scope": scope, "build_plan": build_plan,
+                "on_change": on_change, "ping_targets": ping_targets or {}, "expires": self.clock() + 300}
 
     @staticmethod
     def _catalog(tools):
-        if not isinstance(tools, list) or not 1 <= len(tools) <= 32:
-            raise MCPError("请在本地配置1～32个可用的设备检查")
+        if not isinstance(tools, list) or not 1 <= len(tools) <= 33:
+            raise MCPError("请配置最多 32 个设备检查和一个目录读取工具")
         result, names = [], set()
         for item in tools:
             fn = item.get("function", {}) if isinstance(item, dict) else {}
@@ -78,17 +113,23 @@ class LabBridge:
             result.append({"type": "function", "function": {"name": name, "description": description,
                 "parameters": {"type": "object", "properties": choices, "required": list(choices), "additionalProperties": False}}})
             names.add(name)
+        if len(names - {LOCAL_FILE_TOOL}) > 32:
+            raise MCPError("请配置最多 32 个设备检查和一个目录读取工具")
         return result
 
-    def claim(self, code, tools, watch_devices=None):
-        if not isinstance(code, str) or not re.fullmatch(r"[A-Fa-f0-9]{16}", code):
-            raise MCPError("连接码格式不正确，请从网站复制完整连接码")
+    def _watch_catalog(self, tools, watch_devices):
         catalog = self._catalog(tools)
         names = {tool["function"]["name"] for tool in catalog}
         if watch_devices is not None and (not isinstance(watch_devices, dict) or
                 not set(watch_devices) <= names or not all(isinstance(name, str) and
                 re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,39}", name) for name in watch_devices.values())):
             raise MCPError("实时监测设备名称无效")
+        return catalog
+
+    def claim(self, code, tools, watch_devices=None):
+        if not isinstance(code, str) or not re.fullmatch(r"[A-Fa-f0-9]{16}", code):
+            raise MCPError("连接码格式不正确，请从网站复制完整连接码")
+        catalog = self._watch_catalog(tools, watch_devices)
         with self.condition:
             self._expire()
             bridge = next((b for b in self.connections.values() if b["code"] and secrets.compare_digest(b["code"], code.upper())), None)
@@ -97,6 +138,38 @@ class LabBridge:
             bridge.update(code=None, tools=catalog, token=secrets.token_urlsafe(32), watch_devices=watch_devices,
                           expires=self.clock() + 8 * 3600, last_seen=self.clock())
             return {"token": bridge["token"], "expires_in": 8 * 3600}
+
+    def claim_approved_watch(self, secret, tools, watch_devices, *, prepare=False):
+        if not isinstance(secret, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", secret):
+            raise MCPError("授权请求无效，请重新打开实验连接助手")
+        request_id = sha256(secret.encode("ascii")).hexdigest()
+        with self.condition:
+            self._expire()
+            for bridge in self.connections.values():
+                if bridge.get("approval") == request_id:
+                    return {"token": secret, "expires_in": int(bridge["expires"] - self.clock())}
+            for owner, approval in self.approvals.items():
+                if approval["request"] == request_id:
+                    break
+            else:
+                return {"state": "waiting"}
+            if prepare:
+                return {"state": "approved", "task": approval["scope"], "ping_targets": copy.deepcopy(approval["ping_targets"])}
+            catalog = self._watch_catalog(tools, watch_devices)
+            watch = None
+            if approval["build_plan"] is not None:
+                checks = approval["build_plan"](catalog, watch_devices or {})
+                if not checks:
+                    raise MCPError("连接器没有配置可核对本任务的设备检查")
+                watch = {"id": secrets.token_hex(16), "scope": approval["scope"], "checks": checks}
+                approval["on_change"]()
+            elif watch_devices or [tool["function"]["name"] for tool in catalog] != [LOCAL_FILE_TOOL]:
+                raise MCPError("本次授权只允许读取所选目录的实验材料")
+            self._replace(owner, "课堂实验电脑", token=secret, approval=request_id,
+                          expires=self.clock() + 8 * 3600, last_seen=self.clock(), tools=catalog,
+                          watch_devices=watch_devices, watch=watch)
+            self.approvals.pop(owner)
+            return {"token": secret, "expires_in": 8 * 3600}
 
     def _agent(self, token):
         self._expire()
@@ -113,8 +186,15 @@ class LabBridge:
                 if bridge["owner"] == owner:
                     return {"id": bridge_id, "name": bridge["name"],
                         "state": "waiting" if bridge["code"] else "online" if self.clock() - bridge["last_seen"] < 35 else "offline",
+                        "devices": sorted(set((bridge.get("watch_devices") or {}).values())),
                         "tools": copy.deepcopy(bridge["tools"])}
             return None
+
+    def local_tools(self, owner):
+        bridge = self.status(owner) if owner else None
+        if bridge and bridge["state"] == "online":
+            return WorkstationTools(bridge["tools"], partial(self.collect, owner, bridge["id"]))
+        return None
 
     @contextmanager
     def runtime_connection(self, owner, base_url):
@@ -210,6 +290,7 @@ class LabBridge:
                 return {"connection": "offline", "active": False, "last_seen_seconds": None}
             bridge = self.connections[status["id"]]
             return {"connection": status["state"], "active": (bridge.get("watch") or {}).get("scope") == scope,
+                    "watch_available": bool(bridge.get("watch_devices")),
                     "last_seen_seconds": int(self.clock() - bridge["last_seen"]) if bridge["token"] else None}
 
     def watch_check(self, owner, build_plan, device, command):
@@ -267,6 +348,8 @@ class LabBridge:
             else:
                 if not isinstance(result, dict) or not all(isinstance(result.get(k), str) and 0 < len(result[k]) <= limit for k, limit in (("device", 120), ("command", 500), ("text", 100_000))):
                     raise MCPError("本地输出格式无效或过大")
+                if job["tool"] == LOCAL_FILE_TOOL and result["command"] != job["arguments"].get("file"):
+                    raise MCPError("返回文件与本次读取请求不符")
                 job["result"] = {k: result[k] for k in ("device", "command", "text")}
             bridge["last_seen"] = self.clock()
             job["event"].set()
