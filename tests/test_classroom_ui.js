@@ -102,7 +102,7 @@ async function classroomPairing() {
   await ui.trigger("open-pairing", "click");
   assert.equal(ui.node("classroom-pairing").hidden, false);
   assert.equal(ui.node("open-pairing").attributes["aria-expanded"], "true");
-  assert.match(ui.node("pairing-targets").textContent, /R1、R2.*R2 → 10\.2\.2\.2/);
+  assert.match(ui.node("pairing-targets").textContent, /R1、R2.*R2 → 192\.0\.2\.2/);
 
   await Promise.all([ui.trigger("generate-pairing", "click"), ui.trigger("generate-pairing", "click")]);
   assert.equal(generated, 1);

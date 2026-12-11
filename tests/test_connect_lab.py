@@ -137,13 +137,13 @@ class ConnectorTests(unittest.TestCase):
             return response
 
         with patch("scripts.connect_lab.getpass.getpass", return_value="A" * 16) as prompt, \
-                patch.object(Website, "post", post), patch("scripts.connect_lab.time.sleep") as sleep:
+                patch.object(Website, "post", post), patch("scripts.connect_lab.time") as clock:
             status, output, errors = self.run_main()
         self.assertEqual(status, 1)
         self.assertEqual(output.count("连接器将自动重试"), 2)
         self.assertIn("已恢复连接", output)
         self.assertIn("连接已失效", errors)
-        self.assertEqual(sleep.call_args_list, [call(seconds) for seconds in (2, 4, 8, 16, 30, 30, 2)])
+        self.assertEqual(clock.sleep.call_args_list, [call(seconds) for seconds in (2, 4, 8, 16, 30, 30, 2)])
         prompt.assert_called_once()
 
     def test_authorize_mode_uses_saved_config_and_skips_the_connection_code_prompt(self):
