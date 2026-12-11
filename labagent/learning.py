@@ -129,7 +129,7 @@ def _contains_direct_answer(text):
             or FINAL_DIAGNOSIS.search(plain))
 
 
-def check_guided_reply(payload, result):
+def check_guided_reply(payload, result, previous_result=None):
     learning = payload.get("learning")
     if payload.get("diagnostic_mode") != "open_network" or not learning or learning["level"] >= 3:
         return
@@ -140,7 +140,9 @@ def check_guided_reply(payload, result):
               ("current_step", "explanation", "action", "expected_observation", "question"))]
     for key in ("conversation", "dialogue"):
         turns = result.get(key) or []
-        if turns and isinstance(turns[-1], dict):
+        previous_turns = (previous_result or {}).get(key) or []
+        # A cancelled turn can return the previous conversation without adding a reply.
+        if turns and isinstance(turns[-1], dict) and (not previous_turns or turns[-1] != previous_turns[-1]):
             fields.append(turns[-1].get("assistant", ""))
     if any(_contains_direct_answer(field) for field in fields if isinstance(field, str)):
         raise ValueError("这轮回复包含直接解答。请继续问当前该核对哪个字段或怎样检查。")

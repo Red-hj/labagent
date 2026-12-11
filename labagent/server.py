@@ -777,7 +777,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def save_result(self, payload, result):
         from .learning import check_guided_reply
-        check_guided_reply(payload, result)
+        history = self.store.history(payload["session_id"]) if payload.get("session_id") else None
+        previous = history["attempts"][-1] if history else None
+        check_guided_reply(payload, result, previous["result"] if previous else None)
         execution = execution_summary(result)
         if execution is not None:
             result["execution"] = execution
@@ -792,9 +794,8 @@ class Handler(BaseHTTPRequestHandler):
         owner = "room:" + payload["room_id"] if payload.get("room_id") else user["id"] if user else None
         result["memory_used"] = [{"kind": item["kind"], "title": item["title"]} for item in payload.get("personal_memory", [])]
         from .material_changes import compare_materials
-        history = self.store.history(payload["session_id"]) if payload.get("session_id") else None
         result["material_changes"] = compare_materials(
-            history["attempts"][-1]["input"].get("configs", {}) if history else None, payload["configs"])
+            previous["input"].get("configs", {}) if previous else None, payload["configs"])
         versions = payload.pop("_room_material_versions", None)
         saved = self.store.save(payload, result, owner=owner, room_material_versions=versions)
         self.server.rooms.record_diagnosis(payload, saved)
