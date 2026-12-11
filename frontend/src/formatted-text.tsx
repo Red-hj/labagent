@@ -77,15 +77,15 @@ function isCliLine(line: string): boolean {
   return CLI_LINE_RE.test(trimmed);
 }
 
-function splitLongParagraph(text: string): string[] {
-  if (text.length <= 180) return [text];
+function splitLongParagraph(text: string, compact: boolean): string[] {
+  if (text.length <= (compact ? 105 : 180)) return [text];
   const searchable = text.replace(/`[^`\n]+`|\*\*[^*\n]+\*\*/g, token => " ".repeat(token.length));
   const endOfSentence = /(?:[。！？][”’」』）】"']*|[.!?](?=\s|$)|\n+)/g;
   const paragraphs: string[] = [];
   let start = 0;
   for (const match of searchable.matchAll(endOfSentence)) {
     const end = match.index! + match[0].length;
-    if (end - start < 110 || text.length - end < 34) continue;
+    if (end - start < (compact ? 62 : 110) || text.length - end < (compact ? 25 : 34)) continue;
     paragraphs.push(text.slice(start, end).trim());
     start = end;
   }
@@ -93,7 +93,7 @@ function splitLongParagraph(text: string): string[] {
   return paragraphs;
 }
 
-function parseBlocks(source: string): Block[] {
+function parseBlocks(source: string, compactParagraphs: boolean): Block[] {
   const blocks: Block[] = [];
   const lines = source.replace(/\r\n/g, "\n").split("\n");
   let i = 0;
@@ -166,13 +166,14 @@ function parseBlocks(source: string): Block[] {
       para.push(lines[i]);
       i++;
     }
-    for (const text of splitLongParagraph(para.join("\n"))) blocks.push({kind:"paragraph", text});
+    for (const text of splitLongParagraph(para.join("\n"), compactParagraphs)) blocks.push({kind:"paragraph", text});
   }
   return blocks;
 }
 
-export function FormattedContent({text, copyInlineCommand = false}: {text: string; copyInlineCommand?: boolean}) {
-  const blocks = parseBlocks(text || "");
+export function FormattedContent({text, copyInlineCommand = false, compactParagraphs = false}:
+  {text: string; copyInlineCommand?: boolean; compactParagraphs?: boolean}) {
+  const blocks = parseBlocks(text || "", compactParagraphs);
   if (!blocks.length) return <div className="chat-body">{text}</div>;
   const inlineCommand = copyInlineCommand && !blocks.some(block => block.kind === "code" || block.kind === "cli")
     ? extractCliCommand(text) : null;

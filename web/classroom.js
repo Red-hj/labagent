@@ -10,9 +10,15 @@ const goalKinds = {
   config_absent: "配置禁止项", config_contains: "配置必需项",
 };
 let code = new URLSearchParams(location.search).get("code") || "practice";
+const authorizationParams = new URLSearchParams((location.hash || "").slice(1));
+const authorizationRequest = authorizationParams.get("authorize");
+const authorizationMode = authorizationParams.get("mode");
+const authorizationProject = authorizationParams.get("project")?.slice(0, 120);
+let authorization = /^[a-f0-9]{64}$/.test(authorizationRequest || "") ? authorizationRequest : null;
 let studentRecord, monitor, detail, currentGoal, hintLevel = 1, selection = "", hintRequest = 0;
 let studentScope = 0, studentRequest = 0, monitorRequest = 0, detailRequest = 0;
 let checkPending = false, watchPending = false;
+let pairingTicket;
 const historyDrafts = new Map();
 
 function initializeTheme() {
@@ -59,6 +65,7 @@ function notice(message = "", error = false) {
 
 function showRequestError(error) {
   if (error.status === 401) {
+    clearPairing();
     setHidden("student-view", true);
     setHidden("teacher-view", true);
     setHidden("teacher-link", true);
@@ -323,15 +330,54 @@ function download(name, content, type) {
 function renderCaptureStatus(record) {
   const timestamp = record.last_read_at || (record.snapshot?.captures?.length ? record.snapshot.updated_at : null);
   const started = [...(record.timeline || [])].reverse().find(event => event.kind === "watch_started");
-  const waiting = record.active && started && (!record.last_sample_at || record.last_sample_at < started.at);
+  const waiting = record.connection === "online" && record.active && started &&
+    (!record.last_sample_at || record.last_sample_at < started.at);
   const devices = Object.values(record.snapshot?.devices || {});
   el("connection-dot").dataset.state = record.connection;
-  const last = timestamp ? `最近读到设备 ${localTime(timestamp)}` : "等待设备采集";
+  const last = timestamp ? `${record.connection === "online" ? "最近读到设备" : "上次设备回显"} ${localTime(timestamp)}` : "等待设备采集";
   el("capture-time").textContent = waiting ? "等待读取本轮设备" : last;
   el("mcp-devices-summary").textContent = devices.length
     ? `最近采集 ${devices.filter(Boolean).length}/${devices.length} 台设备可读`
     : "等待读取设备控制台";
   el("mcp-captures-summary").textContent = `${record.snapshot?.captures?.length || 0} 条设备回显`;
+}
+
+function setPairingOpen(open) {
+  setHidden("classroom-pairing", !open);
+  el("open-pairing").setAttribute("aria-expanded", String(open));
+}
+
+function clearPairing(message = "") {
+  pairingTicket = undefined;
+  el("classroom-pairing-code").textContent = "";
+  el("generate-pairing").textContent = "生成连接码";
+  el("pairing-status").textContent = message;
+  setHidden("pairing-code-row", true);
+}
+
+function renderPairing(record, prior) {
+  const online = record.connection === "online";
+  setHidden("open-pairing", online);
+  if (online) {
+    const focused = document.activeElement && (document.activeElement === el("open-pairing") ||
+      el("classroom-pairing").contains(document.activeElement));
+    clearPairing();
+    setPairingOpen(false);
+    if (focused) el("watch-button").focus();
+    return;
+  }
+  if (pairingTicket && (Date.now() >= pairingTicket.expiresAt ||
+      (prior?.connection === "waiting" && record.connection === "offline"))) {
+    clearPairing("连接码已失效，请重新生成。");
+  }
+  const goals = record.assignment.goals;
+  const devices = [...new Set(goals.map(goal => goal.device).filter(Boolean))];
+  const pings = [...new Set(goals.filter(goal => goal.kind === "reachability")
+    .map(goal => `${goal.device} → ${goal.target}`))];
+  const text = [devices.length && `验收设备 ${devices.join("、")}`,
+    pings.length && `Ping 目标 ${pings.join("、")}`].filter(Boolean).join("。 ");
+  if (el("pairing-targets").textContent !== text) el("pairing-targets").textContent = text;
+  setHidden("pairing-targets", !text);
 }
 
 function renderGoalFocus(goal) {
@@ -363,15 +409,21 @@ function renderStudent(record) {
   setHidden("student-view", false);
   el("lab-title").textContent = record.assignment.title;
   el("lab-description").textContent = record.assignment.description;
+  setHidden("watch-authorization", !authorization);
   const taskCode = code === "practice" ? "" : code;
+  const validLaunch = code === "practice" || /^[A-Za-z0-9]{10}$/.test(code);
+  setHidden("start-helper", !validLaunch || Boolean(authorization) || (record.active && record.connection === "online"));
+  if (validLaunch) el("start-helper").href = "labagent-study://start?task=" + encodeURIComponent(code);
   el("student-task-chip").textContent = taskCode ? `任务 ${taskCode}` : "自主练习";
   setTaskBadge(taskCode ? `课堂任务 ${taskCode}` : "");
-  el("connection").textContent = connectionText[record.connection] + (record.active && record.connection === "online" ? " · 正在监测" : "");
+  const interrupted = record.active && record.connection === "offline";
+  el("connection").textContent = interrupted ? "监测暂时中断 · 请保持连接器运行" :
+    connectionText[record.connection] + (record.active && record.connection === "online" ? " · 正在监测" : "");
   renderCaptureStatus(record);
   el("watch-button").textContent = record.active ? "暂停实时监测" : "开启实时监测";
-  el("watch-button").disabled = watchPending || (record.connection !== "online" && !record.active);
-  el("run-check").disabled = checkPending || record.connection !== "online";
-  setHidden("pair-link", record.connection === "online");
+  el("watch-button").disabled = watchPending || record.watch_available === false || (record.connection !== "online" && !record.active);
+  el("run-check").disabled = checkPending || record.watch_available === false || record.connection !== "online";
+  renderPairing(record, prior);
   setHidden("teacher-link", !record.teacher);
   setHidden("practice-link", code === "practice");
   el("student-report").disabled = !record.snapshot;
@@ -435,6 +487,8 @@ function switchStudentTask(nextCode) {
     el(id).textContent = "";
   }
   el("connection").textContent = "正在检查实验电脑连接…";
+  el("pairing-targets").textContent = "";
+  setHidden("pairing-targets", true);
   el("progress-count").textContent = "0/0 已达成";
   renderCaptureStatus({ connection: "offline" });
   el("progress").value = 0;
@@ -577,7 +631,8 @@ async function refreshMonitor() {
     const available = Object.values(student.devices || {});
     const deviceStatus = available.length && student.active && student.connection === "online"
       ? `${available.filter(Boolean).length}/${available.length} 台设备可读` : "";
-    const status = element("span", connectionText[student.connection], "connection-chip");
+    const status = element("span", student.active && student.connection === "offline" ? "监测暂时中断" :
+      connectionText[student.connection], "connection-chip");
     status.dataset.state = student.connection;
     const connection = element("td");
     connection.append(status);
@@ -716,6 +771,61 @@ if (isTeacherPage) {
 } else {
   el("live-lab-link").ariaCurrent = "page";
   setHidden("student-view", false);
+  if (authorization && authorizationProject) {
+    el("watch-authorization-project").textContent = "本机实验项目 · " + authorizationProject;
+    setHidden("watch-authorization-project", false);
+  }
+  if (authorization && ["files", "files_and_watch"].includes(authorizationMode)) {
+    const monitor = authorizationMode === "files_and_watch";
+    el("watch-authorization-title").textContent = monitor ? "授权目录读取和实验监测" : "授权读取实验目录";
+    el("watch-authorization-description").textContent = "允许排障工作台按需读取选定目录的配置、日志和拓扑。" +
+      (monitor ? "同时开始监测当前任务。" : "授权后，可直接提问或在连接电脑面板选择文件。");
+    el("approve-watch").textContent = monitor ? "允许读取并监测" : "允许读取";
+  }
+  el("approve-watch").addEventListener("click", run(async ({ currentTarget }) => {
+    if (currentTarget.disabled || !studentRecord || !authorization) return;
+    const scope = studentScope;
+    currentTarget.disabled = true;
+    try {
+      await api("/api/classroom/authorize-watch", { code, request: authorization,
+        ...(authorizationMode === "files" ? { monitor: false } : {}) });
+      authorization = null;
+      setHidden("watch-authorization", true);
+      history.replaceState(null, "", "/live-lab?code=" + encodeURIComponent(code));
+      if (scope === studentScope) {
+        notice(authorizationMode === "files" ? "已授权。在排障工作台的连接电脑面板选择文件。" : "已授权。监测状态会在本页自动更新。");
+        await refreshStudent();
+      }
+    } finally { currentTarget.disabled = false; }
+  }));
+  el("open-pairing").addEventListener("click", () => setPairingOpen(el("classroom-pairing").hidden));
+  el("generate-pairing").addEventListener("click", run(async ({ currentTarget }) => {
+    if (currentTarget.disabled || !studentRecord || studentRecord.connection === "online") return;
+    currentTarget.disabled = true;
+    try {
+      const result = await api("/api/lab/bridge", { name: "课堂实验电脑" });
+      pairingTicket = { code: result.code, expiresAt: Date.now() + result.expires_in * 1000 };
+      el("classroom-pairing-code").textContent = pairingTicket.code;
+      el("pairing-status").textContent = "连接码有效期 5 分钟。";
+      currentTarget.textContent = "重新生成连接码";
+      setHidden("pairing-code-row", false);
+      await refreshStudent();
+    } finally { currentTarget.disabled = false; }
+  }));
+  el("copy-pairing").addEventListener("click", async () => {
+    const ticket = pairingTicket;
+    if (!ticket) return;
+    if (Date.now() >= ticket.expiresAt) {
+      clearPairing("连接码已失效，请重新生成。");
+      return;
+    }
+    let message = "可选中连接码手动复制。";
+    try {
+      await navigator.clipboard.writeText(ticket.code);
+      message = "连接码已复制。";
+    } catch {}
+    if (pairingTicket === ticket) el("pairing-status").textContent = message;
+  });
   el("join-form").addEventListener("submit", run(async ({ currentTarget }) => {
     const button = currentTarget.querySelector("button");
     if (button.disabled) return;
@@ -723,7 +833,8 @@ if (isTeacherPage) {
     try {
       const result = await api("/api/classroom/join", { code: el("join-code").value });
       if (result.code !== code) switchStudentTask(result.code);
-      history.replaceState(null, "", "/live-lab?code=" + encodeURIComponent(code));
+      history.replaceState(null, "", "/live-lab?code=" + encodeURIComponent(code) +
+        (authorization ? "#" + authorizationParams.toString() : ""));
       await refreshStudent();
     } finally { button.disabled = false; }
   }));

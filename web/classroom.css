@@ -122,6 +122,11 @@ button:disabled, select:disabled { opacity: .58; cursor: default; }
 
 main { max-width: 1312px; padding: 24px 24px 44px; margin: auto; }
 .panel { min-width: 0; padding: 19px; background: var(--surface); border: 1px solid var(--line); border-radius: 15px; box-shadow: var(--shadow); }
+.classroom-pairing { display: grid; gap: 9px; margin: 12px 0; }
+.classroom-pairing ol { margin: 0; padding-inline-start: 24px; }
+.classroom-pairing li + li { margin-top: 4px; }
+#classroom-pairing-code { padding: 7px 10px; border-radius: 8px; background: var(--subtle); font: .95rem var(--font-mono); overflow-wrap: anywhere; }
+#pairing-status:empty { display: none; }
 .page-heading, .section-heading, .sub-heading, .inline, .eyebrow-row {
   display: flex;
   flex-wrap: wrap;

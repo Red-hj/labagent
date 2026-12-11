@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import socket
 import time
+from xml.etree import ElementTree
 
 DEFAULT_COMMANDS = [
     "display ip interface brief", "display interface brief", "display ip routing-table",
@@ -62,9 +63,55 @@ def validate_devices(settings):
         except ValueError:
             raise ConsoleError("请使用明确的单播 IPv4 地址作为实验 Ping 目标。") from None
         normalized[name] = {"host": host, "port": port, "commands": list(dict.fromkeys(commands))}
+        if spec.get("verify_prompt") is True:
+            normalized[name]["verify_prompt"] = True
         if addresses:
             normalized[name]["ping_targets"] = list(dict.fromkeys(map(str, addresses)))
     return normalized
+
+
+def ensp_console_ports(path):
+    """Read the local console addresses saved by eNSP for an explicitly selected lab."""
+    try:
+        with path.open("rb") as topology:
+            raw = topology.read(2_000_001)
+    except OSError:
+        raise ConsoleError("无法读取 eNSP 拓扑，请选择用 eNSP 保存的 .topo 文件。") from None
+    return ports_from_ensp_topology(parse_ensp_topology(raw))
+
+
+def parse_ensp_topology(raw):
+    if len(raw) > 2_000_000:
+        raise ConsoleError("eNSP 拓扑文件过大，请选择当前实验的 .topo 文件。")
+    try:
+        encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+        xml = raw.decode(encoding)
+        if "<!DOCTYPE" in xml:
+            raise ConsoleError("eNSP 拓扑文件格式不受支持，请在 eNSP 中重新保存。")
+        root = ElementTree.fromstring(xml)
+    except (UnicodeError, ElementTree.ParseError):
+        raise ConsoleError("无法读取 eNSP 拓扑，请选择用 eNSP 保存的 .topo 文件。") from None
+    if root.tag != "topo":
+        raise ConsoleError("请选择 eNSP 保存的 .topo 文件。")
+    return root
+
+
+def ports_from_ensp_topology(root):
+    devices, ports = {}, set()
+    for node in root.findall("./devices/dev"):
+        name, port = node.get("name", ""), node.get("com_port", "")
+        if not port or port == "0":
+            continue
+        if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
+            raise ConsoleError(f"{name} 的控制台端口无效，请在 eNSP 中重新保存拓扑。")
+        number = int(port)
+        if name in devices or number in ports:
+            raise ConsoleError(f"拓扑中的设备名称或控制台端口重复，请核对 {name}。")
+        ports.add(number)
+        devices[name] = {"host": "127.0.0.1", "port": number, "verify_prompt": True}
+    if not devices:
+        raise ConsoleError("拓扑中没有已保存的设备控制台端口，请在 eNSP 中启动设备并保存拓扑。")
+    return validate_devices({"devices": devices})
 
 
 def load_devices(path):
@@ -208,6 +255,8 @@ def _read_console(device, command, *, timeout, target, lab_devices):
             if prompt.startswith("[") and (suffix := VRP_VIEW_SUFFIX.search(name)):
                 name = name[:suffix.start()]
             actual = next((alias for alias in lab_devices if alias.casefold() == name.casefold()), None)
+            if target and device.get("verify_prompt") and target.casefold() != name.casefold():
+                raise ConsoleError(f"拓扑中的 {target} 当前显示为 {name}，请核对 eNSP 设备名和控制台端口。")
             if target and actual and actual != target:
                 raise ConsoleError(f"配置为 {target} 的端口实际显示 {actual}，请核对设备与控制台端口。")
             connection.sendall(command.encode("ascii") + b"\r\n")

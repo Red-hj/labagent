@@ -27,7 +27,7 @@ let pasteNumber = 0;
 let activeRequest = null;
 let requestTimer = null;
 let toastTimer = null;
-let demoActive = false;
+let demoImport = null;
 let serviceState = "connecting";
 let sessionProblem = false;
 let requestFailed = false;
@@ -37,6 +37,11 @@ const measuredDemos = new Map([
   ["ospf_area_measured", {name: "FRR区域复测.json", question: "根据两阶段 FRRouting 记录，解释 R2 的区域改动怎样影响邻接、远端路由和双向 Ping。为什么直连 Ping 在故障阶段仍然成功？"}],
   ["ospf_shutdown_measured", {name: "FRR接口复测.json", question: "根据 FRRouting 实测记录，说明 R2 的接口管理状态如何影响直连 Ping、OSPF 邻接和两端的远端路由。用哪些证据确认接口重新启用后已经恢复？"}],
   ["ospf_backup_measured", {name: "FRR备用路由复测.json", question: "为什么 OSPF 区域不一致时，两端 Ping 仍然成功？请根据各阶段实际选中的路由来源和邻居输出，比较备用静态路由与 OSPF 恢复后的实验目标完成情况。"}],
+]);
+const demoFiles = new Map([
+  ["network_access", ["终端跨网段访问.txt"]],
+  ["ospf_goals", ["实验说明.txt", "R1.cfg", "R3.cfg", "R1-运行.log"]],
+  ["operation_history", ["终端操作.log", "实验要求.txt"]],
 ]);
 
 function element(tag, text, className) {
@@ -138,11 +143,32 @@ function syncContinuation() {
   $("shortcut-hint").textContent = status;
   $("continuation-status").textContent = status ? status + "。可核对新结果。" : "";
 }
+function demoPresent() {
+  return Boolean(demoImport && [...demoImport.files.keys()].some(name => materials.has(name)));
+}
+function missingDemoFiles() {
+  return demoImport?.choice === $("demo-case").value
+    ? [...demoImport.files].filter(([name]) => !materials.has(name)) : [];
+}
+function syncDemoControls() {
+  const choice = $("demo-case").value;
+  const measured = measuredDemos.has(choice);
+  const missing = missingDemoFiles().length;
+  $("demo-case").disabled = busy || Boolean(sessionId) || demoPresent();
+  $("load-demo").disabled = busy || (!missing && Boolean(sessionId || materials.size || commandOutputs.some(Boolean)));
+  $("load-demo").textContent = missing ? "重新带入缺失材料" : measured ? "带入实际运行对照" : "① 带入故障材料";
+  $("load-demo-repair").disabled = busy || demoImport?.choice !== choice || !sessionId;
+  $("load-demo-repair").hidden = measured || choice === "operation_history";
+  $("demo-panel").querySelector(".tag").textContent = measured ? "FRRouting 实测记录 · 工具重新核对" : "合成演示材料 · 模型与工具实时分析";
+  $("load-demo-final").disabled = $("load-demo-repair").disabled;
+  $("load-demo-final").hidden = choice !== "ospf_goals";
+  $("load-demo-repair").textContent = choice === "ospf_goals" ? "② 带入静态路由复测" : "② 带入修改与复测材料";
+}
 function setBusy(value) {
   busy = value || materialLoading;
   if (typeof document !== "undefined") document.body?.classList?.toggle("is-busy", busy);
   window.LabDevices?.refreshBusy();
-  for (const id of ["choose-files", "material-files", "problem", "new-diagnosis", "save-report", "load-demo"]) $(id).disabled = busy;
+  for (const id of ["choose-files", "material-files", "problem", "new-diagnosis", "save-report"]) $(id).disabled = busy;
   for (const id of ["download-workspace", "restore-workspace", "workspace-file"]) $(id).disabled = busy || workspaceTransfer;
   $("new-conversation").disabled = busy;
   window.LabConversation.configureComposer($("conversation-composer"), {
@@ -150,17 +176,7 @@ function setBusy(value) {
     canSend:!busy && modelReady && !sessionProblem && !legacySession,
     sending:Boolean(busy && activeRequest), placeholder:""
   });
-  $("demo-case").disabled = busy || Boolean(sessionId) || demoActive;
-  $("load-demo").disabled = busy || Boolean(sessionId) || demoActive;
-  $("load-demo-repair").disabled = busy || !demoActive || !sessionId;
-  $("load-demo-repair").hidden = $("demo-case").value === "operation_history";
-  const measured = measuredDemos.has($("demo-case").value);
-  if (measured) $("load-demo-repair").hidden = true;
-  $("load-demo").textContent = measured ? "带入实际运行对照" : "① 带入故障材料";
-  $("demo-panel").querySelector(".tag").textContent = measured ? "FRRouting 实测记录 · 工具重新核对" : "合成演示材料 · 模型与工具实时分析";
-  $("load-demo-final").disabled = busy || !demoActive || !sessionId;
-  $("load-demo-final").hidden = $("demo-case").value !== "ospf_goals";
-  $("load-demo-repair").textContent = $("demo-case").value === "ospf_goals" ? "② 带入静态路由复测" : "② 带入修改与复测材料";
+  syncDemoControls();
   syncComposerSend();
   serviceStatus();
   $("analysis-result").setAttribute("aria-busy", String(busy));
@@ -226,6 +242,8 @@ function renderMaterials(refreshTopology = true) {
   syncWorkspaceLayout();
   syncComposerSend();
   syncContinuation();
+  if (demoImport) evidenceKind = demoPresent() && !measuredDemos.has(demoImport.choice) ? "demo" : "user_submitted";
+  syncDemoControls();
   $("material-source").hidden = evidenceKind !== "demo";
   $("material-count").textContent = pending.length ? "待提交 " + pending.length + " 份" : "";
   $("manage-submitted-materials").hidden = !submitted.length;
@@ -238,6 +256,7 @@ function renderMaterials(refreshTopology = true) {
       window.LabWorkspace.removeTopologyImage(name);
       for (const collection of [recordings, screenshots]) for (const [id, media] of collection) if (media.material_name === name) collection.delete(id);
       renderRecordingChoices(); renderMaterials();
+      if (missingDemoFiles().length) $("demo-status").textContent = "已移除示例材料，可以重新带入缺失的文件。";
       if ($("manage-submitted-materials").hidden && $("submitted-material-dialog").open) $("submitted-material-dialog").close();
       materialChanged("已移除材料。"); previewOperations();
     },
@@ -308,43 +327,78 @@ function showScreenshot(screenshot, citation) {
 }
 async function loadDemo(repaired = false, final = false) {
   if (busy) return;
-  if (!repaired && (sessionId || materials.size)) return message("点击“新的排查”后，可带入完整示例材料。");
+  const missing = repaired ? [] : missingDemoFiles();
+  if (!repaired && !missing.length && (sessionId || materials.size || commandOutputs.some(Boolean))) {
+    return message("点击“新的排查”后，可带入完整示例材料。");
+  }
   const choice = $("demo-case").value;
+  if (repaired && (demoImport?.choice !== choice || !sessionId)) return;
+  if (materials.size + missing.length > 20) return message("请腾出材料位置后再带入示例。一次诊断最多添加20份材料。", true);
   materialLoading = true; setBusy(true);
   $("demo-status").textContent = "正在载入示例，请稍候…";
   try {
+    if (missing.length) {
+      for (const [name, text] of missing) materials.set(name, text);
+      if (choice === "operation_history") syncDemoRecording();
+      renderMaterials(); await previewOperations();
+      $("demo-status").textContent = `已重新带入 ${missing.length} 份示例材料。`;
+      materialChanged($("demo-status").textContent);
+      return true;
+    }
     const goalsDemo = choice === "ospf_goals";
     const demo = await api("/api/demos/" + choice);
     const measuredDemo = measuredDemos.get(choice);
     const stage = measuredDemo || choice === "operation_history" ? demo : demo.stages?.[final ? 2 : repaired ? 1 : 0];
     if (!stage?.materials || !Object.keys(stage.materials).length || Object.values(stage.materials).some(text => typeof text !== "string" || !text.trim())) throw new Error("示例材料未完整返回，请重新载入。");
+    const files = new Map(Object.entries(stage.materials));
+    if (materials.size + [...files.keys()].filter(name => !materials.has(name)).length > 20) throw new Error("一次诊断最多添加20份材料。");
+    demoImport = {choice, files};
+    for (const [name, text] of files) materials.set(name, text);
     if (measuredDemo) {
-      for (const [name,text] of Object.entries(demo.materials)) materials.set(name,text);
-      evidenceKind = "user_submitted"; demoActive = true;
       $("problem").value = measuredDemo.question;
       renderMaterials(); await previewOperations();
-      $("demo-status").textContent = "已载入 FRRouting 实测记录。右侧重新核对故障与修复结果，可展开查看依据。";
-      return materialChanged("实验运行记录已载入，右侧可查看实际对照结果。");
+      $("demo-status").textContent = "已载入 FRRouting 实测记录。可在「操作与回放」查看对照结果。";
+      materialChanged($("demo-status").textContent);
+      return true;
     }
-    if ($("demo-case").value === "operation_history") {
-      for (const [name, text] of Object.entries(demo.materials)) materials.set(name, text);
-      recordings.set("demo", {id:"demo", name:"合成终端演示录屏", video_url:"/api/demos/operation_history/video"});
-      evidenceKind = "demo"; demoActive = true;
+    if (choice === "operation_history") {
       $("problem").value = "R1 ping不通10.2.2.2，请回溯操作记录，找到关键错误步骤并说明怎样继续。";
-      renderMaterials(); renderRecordingChoices(); await previewOperations();
+      syncDemoRecording(); renderMaterials(); await previewOperations();
       window.LabWorkspace.resultsAvailable(true);
       $("demo-status").textContent = "已带入操作记录和配套录屏。可点击时间点回放，再开始诊断。";
-      return materialChanged("操作记录与配套录屏已带入，点击时间点即可回放。");
+      materialChanged("操作记录与配套录屏已带入，点击时间点即可回放。");
+      return true;
     }
-    for (const [name, text] of Object.entries(stage.materials)) materials.set(name, text);
-    evidenceKind = "demo"; demoActive = true; renderMaterials();
+    renderMaterials();
     if (!repaired) $("problem").value = goalsDemo ? "按实验说明排查R1到10.3.3.3的访问，并核对OSPF要求。" : "PC1取得DHCP地址后，为什么访问不了10.30.0.10？";
     $("demo-status").textContent = repaired ? "复测材料已更新。点击“核对新结果”，沿用当前会话继续。" : "故障材料已就绪。点击“开始诊断”，随后可追问原因、获取修改步骤。";
     materialChanged(repaired ? "修改与复测材料已带入，点击“核对新结果”继续。" : "示例材料已带入，点击“开始诊断”。");
+    return true;
   } catch (error) {
     $("demo-status").textContent = "示例载入未完成，可点击按钮重试。";
     message("示例载入失败：" + error.message, true);
   } finally { materialLoading = false; setBusy(false); }
+}
+function syncDemoRecording() {
+  const material_name = "终端操作.log";
+  if (materials.has(material_name)) recordings.set("demo", {id:"demo", name:"合成终端演示录屏", material_name, video_url:"/api/demos/operation_history/video"});
+  renderRecordingChoices();
+}
+function restoreDemo(attempts) {
+  demoImport = null;
+  for (const {input} of attempts) {
+    const configs = input.configs || {};
+    const measured = [...measuredDemos].find(([, {name}]) => Object.hasOwn(configs, name));
+    const sample = input.evidence_kind === "demo" && [...demoFiles].find(([, names]) => Object.hasOwn(configs, names[0]));
+    const choice = measured?.[0] || sample?.[0] || demoImport?.choice;
+    if (!choice) continue;
+    const names = demoFiles.get(choice) || [measuredDemos.get(choice).name];
+    if (demoImport?.choice !== choice) demoImport = {choice, files:new Map()};
+    for (const name of names) if (Object.hasOwn(configs, name)) demoImport.files.set(name, configs[name]);
+  }
+  if (!demoImport) return;
+  $("demo-case").value = demoImport.choice;
+  if (demoImport.choice === "operation_history") syncDemoRecording();
 }
 
 function renderTools(result) {
@@ -399,7 +453,7 @@ async function addFiles(files) {
       materials.set(name, text); renderMaterials();
       } catch (error) { errors.push(file.name + "：" + error.message); }
     }
-    evidenceKind = demoActive && !measuredDemos.has($("demo-case").value) ? "demo" : "user_submitted"; renderMaterials();
+    evidenceKind = "user_submitted"; renderMaterials();
     if (errors.length) { requestState("error", errors.join("；")); message("已保留成功读取的材料。" + errors.join("；"), true); }
     else materialChanged("材料已就绪，共 " + materials.size + " 份。");
     await previewOperations();
@@ -969,7 +1023,7 @@ function showResult(result, input, restoring = false) {
       if (!input.value.trim()) { input.focus(); return message("请先粘贴这项材料。", true); }
       if (materials.size >= 20 || input.value.length > 200000) return message("请精简这次补充的内容。", true);
       let name; do { name = request.device.slice(0, 60) + "-补充" + (++pasteNumber) + ".log"; } while (materials.has(name));
-      materials.set(name, input.value); evidenceKind = demoActive && !measuredDemos.has($("demo-case").value) ? "demo" : "user_submitted"; renderMaterials();
+      materials.set(name, input.value); evidenceKind = "user_submitted"; renderMaterials();
       await performInteraction("update", "我已补充 " + request.device + " 的材料，请继续验证：" + request.information);
     });
     panel.append(label, input, submit); row.append(add, panel); $("evidence-requests").append(row);
@@ -1044,9 +1098,9 @@ function showCurrentReplay() {
 $("close-replay-library").addEventListener("click", () => $("replay-library").close());
 $("show-current-replay").addEventListener("click", showCurrentReplay);
 $("load-demo").addEventListener("click", async () => {
-  await loadDemo();
+  if (!await loadDemo()) return;
   if ($("demo-case").value === "operation_history" && !$("process-section").hidden) showCurrentReplay();
-  else if (demoActive) $("replay-library").close();
+  else $("replay-library").close();
 });
 $("load-demo-repair").addEventListener("click", () => loadDemo(true));
 $("load-demo-final").addEventListener("click", () => loadDemo(true, true));
@@ -1110,7 +1164,7 @@ $("drop-zone").addEventListener("dragleave", () => $("drop-zone").classList.remo
 $("drop-zone").addEventListener("drop", async event => { event.preventDefault(); $("drop-zone").classList.remove("dragging"); await addFiles(event.dataTransfer.files); });
 async function submitAnalysis(topologyReviewed = false) {
   if (busy) return;
-  if (!topologyReviewed && !sessionId && !demoActive && materials.size) {
+  if (!topologyReviewed && !sessionId && !demoPresent() && materials.size) {
     window.LabWorkspace.reviewDiagnosis();
     return;
   }
@@ -1154,7 +1208,7 @@ $("new-diagnosis").addEventListener("click", () => {
   sessionProblem = false; requestFailed = false; legacySession = false;
   window.LabHistory.activate(null); window.LabHistory.setSnapshot(null);
   $("analysis-details").open = false;
-  restoreSubmittedMaterials({}); sessionId = null; evidenceKind = "user_submitted"; knowledgeScope = "default"; demoActive = false;
+  restoreSubmittedMaterials({}); sessionId = null; evidenceKind = "user_submitted"; knowledgeScope = "default"; demoImport = null;
   submittedMaterials = {}; roomNeedsReview = false;
   $("submitted-material-dialog").close();
   recordings.clear(); screenshots.clear(); renderRecordingChoices(); renderOperationHistory({}); renderRepairComparisons([]);
@@ -1280,14 +1334,7 @@ async function start() {
       try { const media = await api("/api/recordings/" + id); (media.kind === "image" ? screenshots : recordings).set(id, media); } catch (error) { message(error.message, true); }
     }
     renderRecordingChoices();
-    const measuredDemo = [...measuredDemos].find(([, {name}]) => materials.has(name));
-    demoActive = Boolean(measuredDemo) || evidenceKind === "demo" && (materials.has("终端跨网段访问.txt") || materials.has("实验说明.txt") || materials.has("终端操作.log"));
-    if (measuredDemo) $("demo-case").value = measuredDemo[0];
-    if (demoActive && materials.has("终端操作.log")) {
-      $("demo-case").value = "operation_history";
-      recordings.set("demo", {id:"demo", name:"合成终端演示录屏", video_url:"/api/demos/operation_history/video"}); renderRecordingChoices();
-    }
-    if (demoActive && materials.has("实验说明.txt")) $("demo-case").value = "ospf_goals";
+    restoreDemo(saved.attempts);
     renderMaterials();
     window.LabWorkspace.preview();
     legacySession = latest.input.diagnostic_mode !== "open_network";

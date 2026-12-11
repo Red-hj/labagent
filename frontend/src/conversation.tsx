@@ -152,30 +152,30 @@ function TurnView({turn, onMaterials}: {turn: Turn; onMaterials: OpenMaterials})
           {cancelled && <span className="chat-status-badge is-cancelled">已停止</span>}
           {failed && <span className="chat-status-badge is-failed">未完成</span>}
         </p>
-        {guided && turn.summary && <p className="diag-focus-title">{renderInline(turn.summary, "focus")}</p>}
+        {guided && turn.summary && <h3 className="diag-focus-title">{renderInline(turn.summary, "focus")}</h3>}
       </div>
       {failed ? <div className="chat-body pending-text">{turn.assistant}</div> : guided ? (
         <div className="diag-structured">
           <section className="diag-block is-analysis">
-            <div className="diag-block-label">原因与现象分析</div>
-            <FormattedContent text={guided.explanation}/>
+            <h4 className="diag-block-label">原因与现象</h4>
+            <FormattedContent text={guided.explanation} compactParagraphs/>
           </section>
           <section className="diag-block is-action">
-            <div className="diag-block-label">本步检查与操作</div>
+            <h4 className="diag-block-label">本步检查与操作</h4>
             <FormattedContent text={guided.action} copyInlineCommand/>
           </section>
           <section className="diag-block is-observation">
-            <div className="diag-block-label">对照观察要点</div>
+            <h4 className="diag-block-label">对照观察要点</h4>
             <FormattedContent text={guided.observation}/>
           </section>
           <section className="diag-block is-question">
-            <div className="diag-block-label">待确认问题</div>
+            <h4 className="diag-block-label">待确认问题</h4>
             <p className="diag-question-text">{renderInline(guided.question, "guided-q")}</p>
           </section>
         </div>
       ) : <FormattedContent text={turn.assistant}/>}
       {visibleSteps.length > 0 && <section className="diag-steps-card" aria-label="建议操作步骤">
-        <div className="diag-block-label">建议检查与操作</div>
+        <h4 className="diag-block-label">建议检查与操作</h4>
         <ol className="chat-steps">
           {visibleSteps.map((step, index) => {
             const cmd = extractCliCommand(step);

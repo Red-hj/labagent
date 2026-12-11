@@ -44,6 +44,18 @@ class BridgeTests(unittest.TestCase):
         with self.assertRaises(MCPError): self.bridge.disconnect("bob", self.pair["id"])
         with self.assertRaises(PermissionError): self.bridge.poll("invalid", wait=0)
 
+    def test_registered_devices_are_visible_to_the_owner_after_reconnect(self):
+        pair = self.bridge.create("alice", "实验电脑")
+        token = self.bridge.claim(pair["code"], [TOOL], {"lab_test_r1": "R1"})["token"]
+        self.now += 36
+        self.assertEqual(self.bridge.status("alice")["state"], "offline")
+        self.assertIsNone(self.bridge.status("bob"))
+        self.bridge.poll(token, wait=0)
+        status = self.bridge.status("alice")
+        self.assertEqual(status["id"], pair["id"])
+        self.assertEqual(status["state"], "online")
+        self.assertEqual(status["devices"], ["R1"])
+
     def test_queued_job_is_delivered_once_and_result_unblocks_collection(self):
         with ThreadPoolExecutor(1) as worker:
             result = worker.submit(self.bridge.collect, "alice", self.pair["id"], "lab_test_r1", ARGUMENTS, timeout=2)

@@ -92,6 +92,14 @@ assert.ok((longReply.match(/class="formatted-paragraph"/g) || []).length > 1);
 assert.ok(longReply.includes('<code class="inline-code">show route 10.0.0.1</code>'));
 assert.ok(render([{user:"继续", assistant:"``` bash extra\n- \n### \n文字仍可显示"}]).includes("文字仍可显示"));
 
+const explanation = "PC1 发往 `192.0.2.10` 的数据需要经过默认网关，抓到的 DHCP 回显可以用于核对实际获得的地址。接着要核对这个地址是否出现在路由器的互联接口上，才能判断数据包能否交给下一跳。现有的 ARP 回显显示其中一条记录没有链路层地址，可以把这一条记录和同网段的探测结果一起看。";
+const guidedReply = render([{user:"继续排查", summary:"核对网关与终端现象", steps:["检查 PC1 的终端状态"],
+  assistant:[explanation, "检查 PC1 的终端状态", "对照两次测试结果。", "你看到了什么？"].join("\n\n")}]);
+assert.ok(guidedReply.includes('<h3 class="diag-focus-title">核对网关与终端现象</h3>'));
+assert.ok(guidedReply.includes('<h4 class="diag-block-label">原因与现象</h4>'));
+assert.ok((guidedReply.match(/class="formatted-paragraph"/g) || []).length >= 4);
+assert.ok(guidedReply.includes('<code class="inline-code">192.0.2.10</code>'));
+
 for (const action of ["display ospf peer brief", "在 R1 执行 display ospf peer brief，保留输出。"]) {
   const assistant = ["GE0/0/1 已启用。", action, "检查 10.3.3.3/32。", "收到了邻居通告吗？"].join("\n\n");
   const guided = render([{attempt:1, user:"请检查 OSPF", assistant, steps:[action]}]);

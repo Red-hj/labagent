@@ -678,6 +678,7 @@ textarea:focus, input:focus, select:focus {
 
 /* Task Status & Stop Control Bar */
 .task-status-bar { margin-bottom: 14px; }
+.task-status-bar:not(:has(#request-status:not([hidden]), #stop-request:not([hidden]), #processing-progress:not([hidden]))) { margin-bottom: 0; }
 .task-status-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .request-status {
   flex: 1 1 240px;
@@ -752,8 +753,9 @@ textarea:focus, input:focus, select:focus {
   min-height: 120px;
   margin-bottom: 12px;
 }
-.chat-history { display: flex; flex: 0 0 auto; flex-direction: column; gap: 26px; min-width: 0; }
+.chat-history { display: flex; flex: 0 0 auto; flex-direction: column; gap: 30px; min-width: 0; }
 .chat-turn { display: flex; flex: 0 0 auto; flex-direction: column; gap: 14px; }
+.chat-turn + .chat-turn { padding-top: 18px; border-top: 1px solid var(--border-subtle); }
 .chat-label { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; color: var(--text-muted); font-size: 12px; font-weight: 550; margin: 0 0 6px; }
 .chat-actor-badge { color: var(--text-secondary); font-weight: 600; }
 .chat-time { font-size: 11px; font-weight: 400; color: var(--text-muted); }
@@ -776,8 +778,8 @@ textarea:focus, input:focus, select:focus {
 .chat-message { font-size: 14.5px; line-height: 1.72; overflow-wrap: anywhere; }
 .chat-user {
   align-self: flex-end;
-  max-width: min(84%, 600px);
-  padding: 10px 15px;
+  max-width: min(84%, 560px);
+  padding: 8px 13px;
   border: 1px solid var(--user-bubble-border);
   border-radius: 16px 16px 4px 16px;
   background: var(--user-bubble-bg);
@@ -790,17 +792,14 @@ textarea:focus, input:focus, select:focus {
 .chat-assistant {
   align-self: flex-start;
   width: 100%;
-  padding: 18px 22px;
+  padding: 16px 20px;
   border: 1px solid var(--border-subtle);
-  border-radius: 16px;
+  border-radius: 14px;
   background: var(--bg-surface-solid);
   color: var(--text-primary);
-  box-shadow: var(--shadow-card);
 }
 .chat-assistant-head {
-  padding-bottom: 9px;
-  margin-bottom: 12px;
-  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 14px;
 }
 .chat-brand-name { color: var(--text-primary); font-size: 13px; font-weight: 650; }
 .chat-round-badge {
@@ -816,24 +815,25 @@ textarea:focus, input:focus, select:focus {
 .chat-status-badge.is-verify { background: var(--badge-bg); color: var(--accent-hover); }
 .chat-status-badge.is-repair { background: var(--badge-indigo); color: var(--accent-indigo); }
 .chat-status-badge.is-update { background: var(--badge-teal); color: var(--accent-hover); }
-.diag-focus-title { margin: 4px 0 0; font-size: 15.5px; font-weight: 650; line-height: 1.45; }
+.diag-focus-title { margin: 9px 0 0; font-size: clamp(17px, 2.2vw, 20px); font-weight: 700; line-height: 1.45; }
 .chat-assistant .chat-body { white-space: normal; }
-.formatted-body { display: flex; flex-direction: column; gap: 13px; font-size: 15px; line-height: 1.8; }
-.formatted-paragraph, .formatted-list { max-inline-size: 46rem; color: var(--text-primary); }
+.formatted-body { display: flex; flex-direction: column; gap: 11px; font-size: 15px; line-height: 1.8; }
+.formatted-paragraph, .formatted-list { max-inline-size: 44rem; color: var(--text-primary); }
 .formatted-paragraph { margin: 0; white-space: pre-wrap; }
 .formatted-heading { margin: 5px 0 -5px; font-size: 16px; font-weight: 650; color: var(--text-primary); }
 .formatted-list { margin: 0; padding-inline-start: 1.45em; display: grid; gap: 7px; }
 
-.diag-structured { display: grid; gap: 11px; }
-.diag-block { min-width: 0; border-radius: 11px; }
+.diag-structured { display: grid; gap: 16px; }
+.diag-block { min-width: 0; }
 .diag-block-label {
   display: block;
-  margin-bottom: 5px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 650;
+  margin: 0 0 5px;
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 700;
 }
-.diag-block.is-analysis { padding: 2px 0 4px; }
+.diag-block.is-analysis { padding-bottom: 2px; }
+.diag-block.is-analysis .formatted-body { gap: 10px; }
 .diag-block.is-action, .diag-steps-card {
   padding: 11px 13px;
   border: 1px solid var(--action-box-border);
@@ -844,18 +844,14 @@ textarea:focus, input:focus, select:focus {
 .diag-steps-card { margin-top: 12px; }
 .diag-block.is-action .diag-block-label, .diag-steps-card .diag-block-label { color: var(--accent-hover); }
 .diag-block.is-observation {
-  padding: 11px 13px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-subtle);
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--border-subtle);
 }
 .diag-block.is-question {
-  padding: 11px 13px;
-  border: 1px solid var(--question-box-border);
-  border-left: 3px solid var(--accent-indigo);
-  background: var(--question-box-bg);
+  padding-top: 9px;
+  border-top: 1px solid var(--border-subtle);
 }
-.diag-block.is-question .diag-block-label { color: var(--accent-indigo); }
-.diag-question-text { margin: 0; font-weight: 550; }
+.diag-question-text { margin: 0; color: var(--text-secondary); font-size: 14px; }
 .tech-token {
   padding: 1px 4px;
   border: 1px solid var(--border-subtle);
@@ -1046,15 +1042,8 @@ textarea:focus, input:focus, select:focus {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 6px 10px;
-  margin: 0 0 8px;
-  padding: 7px 10px;
-  border-radius: 14px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface-solid);
-}
-.chat-shortcuts[data-state="pending"] {
-  border-color: var(--border-accent);
-  background: var(--badge-bg);
+  margin: 0 0 6px;
+  padding: 0 2px;
 }
 .chat-shortcuts-main { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .chat-shortcuts button { padding: 5px 10px; font-size: 12px; line-height: 1.4; font-weight: 550; border-radius: 999px; margin-top: 0; }
@@ -1072,11 +1061,12 @@ textarea:focus, input:focus, select:focus {
 .chat-shortcuts[data-state="pending"] span { color: var(--accent-primary); font-weight: 550; }
 
 /* Details & Secondary Sections */
-.diagnosis-progress { display: flex; list-style: none; padding: 0; margin: 0 0 18px; counter-reset: progress; gap: 8px; }
-.diagnosis-progress li { flex: 1; font-size: 12px; color: var(--text-muted); border-top: 2px solid var(--border-subtle); padding-top: 8px; counter-increment: progress; }
-.diagnosis-progress li::before { content: counter(progress, decimal-leading-zero) " "; font-size: 11px; }
-.diagnosis-progress .done { border-color: var(--accent-emerald); color: var(--accent-emerald); }
-.diagnosis-progress .current { border-color: var(--text-primary); color: var(--text-primary); font-weight: 600; }
+.diagnosis-progress { display: flex; flex-wrap: wrap; list-style: none; padding: 0; margin: 0; gap: 3px 6px; }
+.diagnosis-progress li { display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px; font-size: 12px; color: var(--text-secondary); border-radius: 6px; }
+.diagnosis-progress li::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--border-strong); }
+.diagnosis-progress .done::before { background: var(--accent-emerald); }
+.diagnosis-progress .current { background: var(--badge-bg); color: var(--accent-hover); font-weight: 700; }
+.diagnosis-progress .current::before { background: var(--accent-primary); }
 
 .interaction-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
 .interaction-actions button { background: var(--bg-surface-solid); border: 1px solid var(--border-strong); color: var(--text-secondary); border-radius: 999px; font-size: 12px; padding: 6px 13px; }

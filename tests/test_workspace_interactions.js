@@ -13,19 +13,30 @@ async function demoChecks() {
   const $ = id => { if (!nodes.has(id)) nodes.set(id,{value:id==="demo-case"?"operation_history":"",textContent:""}); return nodes.get(id); };
   let calls=0, focused=0;
   const context=vm.createContext({$, Map, busy:false, materialLoading:false, sessionId:null, materials:new Map(), recordings:new Map(),
-    measuredDemos:new Map(), api:()=>{calls++;return response.promise;}, setBusy(value){context.busy=value||context.materialLoading;},
+    demoImport:null, commandOutputs:[], measuredDemos:new Map(), api:()=>{calls++;return response.promise;}, setBusy(value){context.busy=value||context.materialLoading;},
     message:text=>notes.push(text), renderMaterials(){},renderRecordingChoices(){},previewOperations:async()=>{},
     materialChanged:text=>notes.push(text), window:{LabWorkspace:{resultsAvailable:()=>focused++}}});
+  vm.runInContext(part("function demoPresent(","function syncDemoControls("),context);
   vm.runInContext(part("async function loadDemo(","function renderTools("),context);
   const first=vm.runInContext("loadDemo()",context);
   assert.equal(context.busy,true);
   await vm.runInContext("loadDemo()",context);
   assert.equal(calls,1,"double click must not issue a second load");
-  response.resolve({materials:{"终端操作.log":"[00:03] <R1> ping 10.0.0.2"}});
+  const logExample="[00:03] <R1> ping 192.0.2.2";
+  response.resolve({materials:{"终端操作.log":logExample}});
   await first;
   assert.equal(context.busy,false);
   assert.equal(context.materials.size,1);
   assert.equal(focused,1,"replay must open when its example finishes loading");
+  context.materials.delete("终端操作.log"); context.sessionId="saved-demo";
+  context.materials.set("notes.log","keep my notes");
+  $("problem").value="keep my draft";
+  await vm.runInContext("loadDemo()",context);
+  assert.equal(calls,1,"reimport uses the already selected sample");
+  assert.equal(context.materials.get("终端操作.log"),logExample);
+  assert.equal(context.materials.get("notes.log"),"keep my notes");
+  assert.equal($("problem").value,"keep my draft");
+  context.sessionId=null;
   context.materials.clear(); context.api=async()=>({stages:[]}); $("demo-case").value="ospf_goals";
   await vm.runInContext("loadDemo()",context);
   assert.equal(context.materials.size,0,"incomplete response must not partially change materials");
@@ -36,7 +47,7 @@ async function demoChecks() {
 async function topologyReviewChecks() {
   let reviews = 0, diagnoses = 0;
   const context = vm.createContext({
-    busy:false, sessionId:null, demoActive:false, activeRequest:null,
+    busy:false, sessionId:null, demoPresent:() => false, activeRequest:null,
     materials:new Map([["R1.cfg", "sysname R1"]]),
     window:{LabWorkspace:{reviewDiagnosis(){reviews++;}}},
     requestPayload:() => ({question:"Where is the fault?"}),
@@ -254,12 +265,12 @@ async function commandOutputChecks() {
   let submitted;
   const views = new Map();
   const $ = id => {
-    if (!nodes.has(id)) nodes.set(id,{id,value:"",dataset:{},classList:{toggle(){}},focus(){},scrollIntoView(){},
+    if (!nodes.has(id)) nodes.set(id,{id,value:"",dataset:{},classList:{toggle(){}},focus(){},scrollIntoView(){},querySelector(){return {};},
       showModal(){this.open=true;},close(){this.open=false;},setSelectionRange(start,end){this.selection=[start,end];}});
     return nodes.get(id);
   };
   const context = vm.createContext({$, materials:new Map(), commandOutputs:[], experimentInputs:{}, screenshots:new Map(), recordings:new Map(),
-    submittedMaterials:{}, materialChanges:{}, roomNeedsReview:false,
+    submittedMaterials:{}, materialChanges:{}, roomNeedsReview:false, demoImport:null, measuredDemos:new Map(),
     materialScope:0, sessionId:"saved-session", legacySession:false, busy:false, evidenceKind:"user_submitted", knowledgeScope:"default",
     defaultQuestion:"default",activeRequest:{},syncWorkspaceLayout(){},syncComposerSend(){},renderRecordingChoices(){},previewOperations(){},materialChanged(){},
     message:(text,error)=>notes.push({text,error}), window:{

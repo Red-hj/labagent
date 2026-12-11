@@ -23,7 +23,8 @@ function fixture() {
     api:async (path, input) => {
       calls.push({path,input});
       if (delayed?.path === path) {const result=delayed; delayed=null; return result.promise;}
-      if (path === "/api/lab/bridge") {bridge={id:"workstation",name:input.name,state:"waiting"}; return {id:bridge.id,code:"AABBCCDDEEFF0011"};}
+      if (path === "/api/lab/bridge" && input) {bridge={id:"workstation",name:input.name,state:"waiting"}; return {id:bridge.id,code:"AABBCCDDEEFF0011"};}
+      if (path === "/api/lab/bridge") return {bridge:bridge ? {...bridge,tools:[tool]} : null};
       if (path === "/api/lab/bridge/disconnect") {bridge=null; return {};}
       if (path === "/api/lab/tools") return {bridge, warnings, tools:[{...tool,...(bridge ? {bridge_id:bridge.id}: {})}]};
       if (path === "/api/lab/collect") return {materials:{"R1.log":"synthetic observation"}};
@@ -98,6 +99,28 @@ for (const path of ["/api/lab/tools","/api/lab/bridge","/api/lab/bridge/disconne
   await f.controller.pair("电脑"); await f.controller.loadTools();
   assert.equal(f.calls.length,0); assert.match(f.render(),/id="lab-pair"[^>]*disabled/);
   f.busy(false); await f.controller.pair("电脑"); assert.equal(f.calls.length,1);
+}
+{
+  const f=fixture(); await f.controller.pair("实验电脑");
+  const initialTip=f.state().message;
+  const background=f.delay("/api/lab/bridge");
+  const refresh=f.controller.loadTools(true);
+  assert.equal(f.state().phase,"idle","Background refresh does not block device controls");
+  f.online(); await f.controller.loadTools();
+  background.resolve({bridge:{id:"workstation",name:"实验电脑",state:"offline"},tools:[]});
+  await refresh;
+  assert.equal(f.state().bridge.state,"online","A late background response cannot replace a manual refresh");
+  assert.notEqual(f.state().message,initialTip);
+  const tip=f.state().message;
+  const offline=f.delay("/api/lab/bridge"); const offlineRefresh=f.controller.loadTools(true);
+  offline.resolve({bridge:{id:"workstation",name:"实验电脑",state:"offline"},tools:[]}); await offlineRefresh;
+  assert.equal(f.state().bridge.state,"offline");
+  assert.match(f.render(),/保持原连接助手运行/);
+  await f.controller.loadTools(true);
+  assert.equal(f.state().bridge.state,"online");
+  assert.equal(f.state().tools[0].bridge_id,"workstation");
+  assert.equal(f.state().message,tip,"Background status changes preserve the current notice");
+  assert.equal(f.calls.filter(call=>call.path === "/api/lab/tools").length,1,"Only a manual refresh loads the server-side MCP catalog");
 }
 console.log("React MCP passed: pairing, tool parameters, collection, busy controls, explicit retry and stale owner replies");
 

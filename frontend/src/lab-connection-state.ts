@@ -6,7 +6,7 @@ export interface LabTool {
     parameters: {properties: Record<string, {enum: string[]}>};
   };
 }
-interface Bridge {id: string; name: string; state: string}
+interface Bridge {id: string; name: string; state: string; devices?: string[]; tools?: LabTool[]}
 interface ToolsResponse {bridge?: Bridge | null; tools?: LabTool[]; warnings?: string[]}
 export interface LabOptions {
   api: <T>(path: string, body?: Record<string, unknown>) => Promise<T>;
@@ -34,7 +34,7 @@ const initial = (): LabState => ({bridge:null, code:null, tools:[], warnings:[],
 
 // The account/session owner calls reset; in-flight replies cannot add old materials.
 export function createLabConnection(options: LabOptions) {
-  let state = {...initial(), signedIn:options.signedIn?.() ?? null}, epoch = 0, contextEpoch = 0;
+  let state = {...initial(), signedIn:options.signedIn?.() ?? null}, epoch = 0, contextEpoch = 0, toolsRequest = 0;
   const listeners = new Set<() => void>();
   const update = (changes: Partial<LabState>) => {
     state = {...state, ...changes, busy:options.busy(), signedIn:options.signedIn?.() ?? null};
@@ -42,21 +42,25 @@ export function createLabConnection(options: LabOptions) {
   };
   function available() { return state.phase === "idle" && !options.busy(); }
   function failed(error: unknown) { update({message:error instanceof Error ? error.message : String(error), error:true}); }
-  async function loadTools() {
+  async function loadTools(background = false) {
     if (!available()) return;
-    const owner = epoch;
-    update({phase:"loading", error:false, message:"正在刷新连接与可用检查…"});
+    const owner = epoch, request = ++toolsRequest;
+    if (!background) update({phase:"loading", error:false, message:"正在刷新连接与可用检查…"});
     try {
-      const data = await options.api<ToolsResponse>("/api/lab/tools");
-      if (owner !== epoch) return;
+      const data = await options.api<ToolsResponse>(background ? "/api/lab/bridge" : "/api/lab/tools");
+      if (owner !== epoch || request !== toolsRequest || (background && !available())) return;
       const bridge = data.bridge || null;
+      const tools = background ? [
+        ...(bridge?.state === "online" ? (bridge.tools || []).map(tool => ({...tool, bridge_id:bridge.id})) : []),
+        ...state.tools.filter(tool => !tool.bridge_id),
+      ] : data.tools || [];
       const message = bridge?.state === "online" ? `${bridge.name}已连接。选择下面的一项检查。` :
-        bridge ? (bridge.state === "waiting" ? "等待实验电脑输入连接码，启动后点“刷新连接与检查”。" :
-          "实验电脑已离线。请重新启动本地程序并生成连接码。") : initial().message;
-      update({bridge, tools:data.tools || [], warnings:data.warnings || [], message,
+        bridge ? (bridge.state === "waiting" ? "等待实验电脑输入连接码，连接状态会自动更新。" :
+          "实验电脑暂时离线，连接恢复后本页会自动更新。") : initial().message;
+      update({bridge, tools, ...(!background && {message, warnings:data.warnings || []}),
         code:bridge?.state === "waiting" && bridge.id === state.bridge?.id ? state.code : null});
-    } catch (error) { if (owner === epoch) failed(error); }
-    finally { if (owner === epoch) update({phase:"idle"}); }
+    } catch (error) { if (!background && owner === epoch) failed(error); }
+    finally { if (!background && owner === epoch) update({phase:"idle"}); }
   }
   async function pair(name: string) {
     if (!available()) return;
@@ -66,7 +70,7 @@ export function createLabConnection(options: LabOptions) {
       const data = await options.api<{id:string; code:string}>("/api/lab/bridge", {name});
       if (owner !== epoch) return;
       update({bridge:{id:data.id, name, state:"waiting"}, code:data.code,
-        message:"在实验电脑的连接程序中输入连接码，再刷新可用检查。"});
+        message:"在实验电脑的连接程序中输入连接码，配对成功后会自动更新。"});
     } catch (error) { if (owner === epoch) failed(error); }
     finally { if (owner === epoch) update({phase:"idle"}); }
   }
@@ -86,16 +90,17 @@ export function createLabConnection(options: LabOptions) {
     if (!available()) return;
     const owner = epoch, context = contextEpoch;
     let collected = false;
-    update({phase:"collecting", error:false, message:"正在从已连接的实验设备读取输出…"});
+    update({phase:"collecting", error:false, message:"正在读取所选实验材料…"});
     options.setCollecting?.(true);
     update({});
     try {
-      const data = await options.api<{materials:Record<string,string>}>("/api/lab/collect", {
+      const data = await options.api<{materials:Record<string,string>, source?:string}>("/api/lab/collect", {
         tool:tool.function.name, ...(tool.bridge_id ? {bridge_id:tool.bridge_id} : {}), arguments:args});
       if (owner !== epoch || context !== contextEpoch) return;
       options.addMaterials(data.materials);
       collected = true;
-      update({checkReady:true, message:"设备输出已加入当前材料。点“核对这一步”继续，会话保留。"});
+      update({checkReady:true, message:(data.source === "local_experiment_file" ? "本机文件" : "设备输出") +
+        "已加入当前材料。点“核对这一步”继续，会话保留。"});
     } catch (error) { if (owner === epoch && context === contextEpoch) failed(error); }
     finally {
       options.setCollecting?.(false);

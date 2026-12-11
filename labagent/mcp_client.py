@@ -16,6 +16,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 
+from .observation_text import LOCAL_FILE_TOOL
+
 
 class MCPError(ValueError):
     pass
@@ -280,14 +282,15 @@ class HTTPMCPClient(StdioMCPClient):
 
 class LabMCPTools(AbstractContextManager):
     """Expose only selected observation tools with operator-bound device targets."""
-    def __init__(self, path):
-        self.path = Path(path)
-        if not self.path.is_absolute():
+    def __init__(self, path, *, materials=None):
+        self.path = Path(path) if path is not None else None
+        if self.path is not None and not self.path.is_absolute():
             self.path = Path(__file__).resolve().parents[1] / self.path
+        self.materials = materials
         self.clients, self.bindings, self.tools, self.warnings = {}, {}, [], []
 
     def __enter__(self):
-        settings = json.loads(self.path.read_text(encoding="utf-8-sig"))
+        settings = json.loads(self.path.read_text(encoding="utf-8-sig")) if self.path is not None else {}
         servers = settings.get("servers", {})
         if not isinstance(servers, dict) or len(servers) > 5:
             raise MCPError("最多配置5个本地 MCP 服务")
@@ -332,12 +335,19 @@ class LabMCPTools(AbstractContextManager):
                         "description": binding.get("description", "读取已连接实验设备的实际输出")[:600],
                         "parameters": {"type": "object", "properties": {key: {"type": "string", "enum": values}
                             for key, values in choices.items()}, "required": list(choices), "additionalProperties": False}}})
+            if self.materials is not None:
+                if LOCAL_FILE_TOOL in self.bindings:
+                    raise MCPError("工具名称与本机实验材料读取功能重复")
+                self.bindings[LOCAL_FILE_TOOL] = ("workspace", {})
+                self.tools.append(self.materials.tool())
             return self
         except Exception:
             self.__exit__()
             raise
 
     def execute(self, name, arguments):
+        if name == LOCAL_FILE_TOOL and self.materials is not None:
+            return self.materials.execute(arguments)
         server_id, binding = self.bindings[name]
         choices = binding.get("choices", {})
         if not isinstance(arguments, dict) or set(arguments) != set(choices) or any(

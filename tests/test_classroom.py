@@ -1,30 +1,34 @@
 """Exercise live acceptance across TCP console, stdio MCP, HTTP and SQLite."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from http.cookiejar import CookieJar
-from io import StringIO
 import json
 import os
 from pathlib import Path
+import secrets
 import socketserver
 import tempfile
 import threading
 import unittest
 from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
 from unittest.mock import Mock, patch
 
 from labagent.classroom import (Classroom, CONFIG, DEFAULT, DEFAULT_ASSIGNMENT, ENSP_SAMPLE, INTERFACES,
                                OSPF_INTERFACES, PEERS, PRACTICE, ROUTES, assess, assignment_fields,
                                history_credit, watch_plan)
-from labagent.device_console import ConsoleError, probe_connectivity
+from labagent.device_console import ConsoleError, ensp_console_ports, probe_connectivity
+from labagent.local_materials import LocalMaterials
 from labagent.mcp_client import LabMCPTools
+from labagent.observation_text import LOCAL_FILE_TOOL
 from labagent.operation_history import inspect_history
 from labagent.personal import Personal
 from labagent.server import create_server
 from labagent.store import Store
-from scripts.connect_lab import Website, WatchCollector, configure_console, execute_job
+from labagent.workflow import run_open_workflow
+from scripts.connect_lab import Website, WatchCollector, authorize_watch, execute_job, write_console_config
 
 PING = "ping -c 5 10.2.2.2"
 ROOT = Path(__file__).resolve().parents[1]
@@ -258,6 +262,87 @@ class ClassroomTests(unittest.TestCase):
                     probe_connectivity(device, bad)
                 connection.assert_not_called()
 
+    def test_authorized_directory_can_supply_materials_without_a_device_monitor(self):
+        with ExitStack() as stack:
+            folder = ROOT / "runtime/tests"
+            folder.mkdir(parents=True, exist_ok=True)
+            temp = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=folder)))
+            workspace = temp / "lab"
+            workspace.mkdir()
+            config = workspace / "R1.cfg"
+            config.write_text(f"sysname R1\npassword {secrets.token_urlsafe(16)}\n", encoding="utf-8")
+            (temp / "outside.txt").write_text("outside", encoding="utf-8")
+            (workspace / ".hidden.txt").write_text("hidden", encoding="utf-8")
+            topology = workspace / "test.topo"
+            topology.write_text('<topo><devices><dev id="1" name="R1" com_port="2000"/>'
+                                '<dev id="2" name="R2" com_port="2001"/></devices>'
+                                '<lines><line srcDeviceID="1" destDeviceID="2"/></lines></topo>', encoding="utf-16")
+            materials = LocalMaterials(workspace)
+            self.assertEqual(set(materials.files), {"R1.cfg", "test.topo"})
+            self.assertEqual(materials.console_ports()["R2"]["port"], 2001)
+            self.assertIn("R1 -- R2", materials.execute({"file": "test.topo"})["text"])
+            with self.assertRaises(ValueError):
+                materials.execute({"file": "../outside.txt"})
+
+            site = create_server(0, temp / "state.sqlite3", diagnosis_backend="local")
+            run_server(stack, site)
+            url = f"http://127.0.0.1:{site.server_port}"
+            student, other = client(url), client(url)
+            student("/api/account/register", {"username": "reader", "password": secrets.token_urlsafe(16)})
+            other("/api/account/register", {"username": "another", "password": secrets.token_urlsafe(16)})
+            website = Website(url)
+            lab = stack.enter_context(LabMCPTools(None, materials=materials))
+            catalog = {"tools": lab.tools, "watch_devices": {}}
+
+            def approve(link):
+                query = parse_qs(urlsplit(link).fragment)
+                self.assertEqual(query["mode"], ["files"])
+                student("/api/classroom/authorize-watch", {"code": PRACTICE, "request": query["authorize"][0], "monitor": False})
+                return True
+
+            with patch("scripts.connect_lab.webbrowser.open", side_effect=approve):
+                setup = authorize_watch(website, PRACTICE, None, mode="files")
+            self.assertEqual(setup["state"], "approved")
+            website.token = website.post("/api/lab/agent/claim", {**catalog, "authorization": setup["authorization"]})["token"]
+            self.assertFalse(student("/api/classroom/student?code=practice")["active"])
+            bridge = student("/api/lab/bridge")["bridge"]
+            payload = {"bridge_id": bridge["id"], "tool": LOCAL_FILE_TOOL, "arguments": {"file": "R1.cfg"}}
+            other("/api/lab/collect", payload, status=400)
+            config.write_text(f"sysname R1-current\npassword {secrets.token_urlsafe(16)}\n", encoding="utf-8")
+            with ThreadPoolExecutor(1) as worker:
+                reading = worker.submit(student, "/api/lab/collect", payload)
+                poll = website.post("/api/lab/agent/poll", {"watch": None})
+                self.assertIsNone(poll["watch"])
+                self.assertTrue(execute_job(lab, website, poll["job"]))
+                result = reading.result(timeout=3)
+            self.assertEqual(result["source"], "local_experiment_file")
+            self.assertEqual(result["materials"], {"R1.cfg": "sysname R1-current\n[敏感内容已省略]"})
+
+            def complete(messages):
+                if messages[-1]["role"] == "tool":
+                    read = json.loads(messages[-1]["content"])
+                    name, arguments = "submit_learning_step", {"stage": "observe", "current_step": "核对设备名称",
+                        "explanation": "已读取本机配置。", "action": "先查看配置首行的设备名。",
+                        "expected_observation": "首行是 sysname。", "question": "这个名称与实验设备对应吗？",
+                        "evidence": [{"source_id": read["source_id"], "line": 1}]}
+                else:
+                    name, arguments = LOCAL_FILE_TOOL, {"file": "R1.cfg"}
+                return {"tool_calls": [{"id": name, "function": {"name": name, "arguments": json.dumps(arguments)}}]}
+
+            with patch("labagent.investigation.configured", return_value=True), \
+                    patch("labagent.server.run_open_workflow", side_effect=lambda request, db, **options:
+                          run_open_workflow(request, db, completion=complete, **options)), ThreadPoolExecutor(1) as worker:
+                diagnosis = worker.submit(student, "/api/diagnose", {"diagnostic_mode": "open_network", "configs": {},
+                    "question": "请读取授权目录里的 R1.cfg，核对设备名称。", "learning": {"level": 1}, "use_llm": True})
+                poll = website.post("/api/lab/agent/poll", {"watch": None})
+                self.assertTrue(execute_job(lab, website, poll["job"]))
+                answer = diagnosis.result(timeout=6)
+            self.assertEqual(answer["llm"]["status"], "ok", answer["llm"])
+            self.assertIn("sysname R1-current", answer["collected_materials"]["R1.cfg"])
+            linked_file = Mock(st_mode=config.stat().st_mode, st_nlink=2, st_file_attributes=0)
+            with patch.object(Path, "lstat", return_value=linked_file), self.assertRaises(ValueError):
+                materials.execute({"file": "R1.cfg"})
+
     def test_assignment_live_transition_hints_and_teacher_grading(self):
         with ExitStack() as stack:
             tmp_parent = ROOT / "runtime/tests"
@@ -293,17 +378,46 @@ class ClassroomTests(unittest.TestCase):
                 consoles[device] = console
                 run_server(stack, console)
             config = temp / "mcp-ensp.json"
-            answers = [value for device, console in consoles.items() for value in
-                (device, "", str(console.server_address[1]), "10.2.2.2" if device == "R1" else "")]
-            with patch("builtins.input", side_effect=[*answers, ""]), redirect_stdout(StringIO()):
-                configure_console(config)
-            lab = stack.enter_context(LabMCPTools(config))
+            topology = temp / "experiment.topo"
+            members = [f'<dev name="{name}" com_port="{console.server_address[1]}"/>' for name, console in consoles.items()]
+            topology.write_text("<topo><devices>" + "".join(members) + "</devices></topo>", encoding="utf-16")
+            port_map = ensp_console_ports(topology)
             website = Website(url)
-            pair = student("/api/lab/bridge", {"name": "测试电脑"}, status=201)
-            devices = {name: binding["device"] for name, (_, binding) in lab.bindings.items()}
-            website.token = website.post("/api/lab/agent/claim", {"code": pair["code"], "tools": lab.tools,
-                "watch_devices": devices})["token"]
-            student("/api/classroom/watch", {"code": code, "enabled": True})
+            secret = secrets.token_urlsafe(32)
+            wrong_secret = secrets.token_urlsafe(32)
+            prepare = {"authorization": secret, "prepare": True}
+            request_path = "/api/lab/agent/claim"
+            approval_path = "/api/classroom/authorize-watch"
+
+            def approve(link):
+                parsed = urlsplit(link)
+                self.assertEqual(parsed.path, "/live-lab")
+                self.assertEqual(parse_qs(parsed.query)["code"], [code])
+                payload = {"code": code, "request": parse_qs(parsed.fragment)["authorize"][0]}
+                self.assertNotIn(secret, link)
+                self.assertEqual(website.post(request_path, prepare), {"state": "waiting"})
+                other(approval_path, payload, status=403)
+                self.assertEqual(student(approval_path, payload), {"approved": True})
+                self.assertFalse(student("/api/classroom/student?code=" + code)["active"])
+                self.assertEqual(website.post(request_path, {**prepare, "authorization": wrong_secret}),
+                                 {"state": "waiting"})
+                return True
+
+            with patch("scripts.connect_lab.secrets.token_urlsafe", return_value=secret), \
+                    patch("scripts.connect_lab.webbrowser.open", side_effect=approve):
+                setup = authorize_watch(website, code, None)
+            self.assertEqual(setup, {"state": "approved", "task": code,
+                                     "ping_targets": {"r1": [PING.split()[-1]]}, "authorization": secret})
+            self.assertFalse(student("/api/classroom/student?code=" + code)["active"])
+            for name, device in port_map.items():
+                device["ping_targets"] = setup["ping_targets"].get(name.casefold(), [])
+            write_console_config(config, temp / "mcp-ensp.devices.json", port_map)
+            lab = stack.enter_context(LabMCPTools(config, materials=LocalMaterials(temp)))
+            devices = {name: binding["device"] for name, (_, binding) in lab.bindings.items() if name != LOCAL_FILE_TOOL}
+            claim = {"tools": lab.tools, "watch_devices": devices, "authorization": setup["authorization"]}
+            website.token = website.post(request_path, claim)["token"]
+            self.assertEqual(website.post(request_path, claim)["token"], website.token)
+            self.assertTrue(student("/api/classroom/student?code=" + code)["active"])
             watch = website.post("/api/lab/agent/poll", {"watch": None, "sampling": True})["watch"]
             collector = WatchCollector(lab, website)
 
