@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from labagent.server import create_server, Handler
+from labagent.task_control import DiagnosisCancelled
 from labagent.workflow import run_open_workflow
 from labagent.learning import COOKIE
 from test_personal import RequestSocket
@@ -110,6 +111,32 @@ class LearningApiTests(unittest.TestCase):
             status, _, response = self.request("/api/diagnose", payload, self.account_cookie)
         self.assertEqual(status, 400, response)
         self.assertNotIn(example_gateway, json.dumps(response, ensure_ascii=False))
+
+    def test_cancelled_guidance_keeps_previously_authorized_solution_in_history(self):
+        status, headers, _ = self.request("/api/learning/unlock", {"code": self.solution_code}, self.account_cookie)
+        self.assertEqual(status, 200)
+        cookies = self.account_cookie + "; " + headers["Set-Cookie"].split(";", 1)[0]
+        question = {"diagnostic_mode": "open_network", "configs": {}, "question": "帮我检查接口",
+                    "use_llm": True, "learning": {"level": 3}}
+        solution = "根因是实验终端使用了错误的下一跳。"
+        database = self.folder / "workflow.sqlite3"
+        with patch.object(self.server, "run_diagnosis",
+                          side_effect=lambda payload: run_open_workflow(payload, database,
+                              lambda messages: call("submit_learning_step", step(explanation=solution)))):
+            status, _, first = self.request("/api/diagnose", question, cookies)
+        self.assertEqual(status, 200, first)
+        self.assertIn(solution, first["conversation"][-1]["assistant"])
+
+        followup = {**question, "session_id": first["session_id"], "learning": {"level": 1},
+                    "interaction": {"type": "ask", "message": "下一步怎么看接口状态？"}}
+        cancelled = Mock(side_effect=DiagnosisCancelled("已停止本轮诊断。"))
+        with patch.object(self.server, "run_diagnosis",
+                          side_effect=lambda payload: run_open_workflow(payload, database, cancelled)):
+            status, _, second = self.request("/api/diagnose", followup, self.account_cookie)
+        self.assertEqual(status, 200, second)
+        self.assertEqual(second["llm"]["status"], "cancelled")
+        self.assertEqual(second["conversation"], first["conversation"])
+        self.assertNotIn(solution, second["dialogue"][-1]["assistant"])
 
     def test_solution_cookie_is_http_only_and_bound_to_logged_in_account(self):
         status, headers, _ = self.request("/api/learning/unlock", {"code": self.solution_code}, self.account_cookie)
