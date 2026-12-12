@@ -413,19 +413,42 @@ async function commandOutputChecks() {
   assert.equal(fresh.requirements,undefined);
 }
 
-function historyChecks() {
+async function historyChecks() {
   const nodes=new Map(), events={}, saved=new Map(), media={matches:false,addEventListener:(type,fn)=>{media.changed=fn;}};
   class Node {
     constructor(){this.hidden=false;this.attributes={};this.events={};this.classes=new Set();this.classList={toggle:(key,on)=>on?this.classes.add(key):this.classes.delete(key),contains:key=>this.classes.has(key)};}
     setAttribute(key,value){this.attributes[key]=value;} removeAttribute(key){delete this.attributes[key];}
     addEventListener(key,fn){this.events[key]=fn;} focus(){this.focused=true;}
+    matches(){return this.autofilled;} replaceChildren(){this.cleared=true;}
   }
   const $=id=>{if(!nodes.has(id))nodes.set(id,new Node());return nodes.get(id);};
   const surfaces=new Map([['.app-layout',new Node()],['main',new Node()],['header',new Node()]]);
   const context=vm.createContext({window:{},document:{getElementById:$,querySelector:selector=>surfaces.get(selector)||null,
     addEventListener:(type,fn)=>events[type]=fn},matchMedia:()=>media,
+    setTimeout,clearTimeout,URLSearchParams,AbortController,
     localStorage:{getItem:key=>saved.get(key),setItem:(key,value)=>saved.set(key,value)}});
-  vm.runInContext(history,context); context.window.LabHistory.init({});
+  const pending=deferred(), queries=[];
+  vm.runInContext(history,context);
+  const search=$("history-search");
+  search.value="saved-user"; search.readOnly=true;
+  context.window.LabHistory.init({api:url=>{queries.push(url);return pending.promise;}});
+  assert.equal(search.value,"");
+  search.value="saved-user"; search.events.input();
+  assert.equal(search.value,"");
+  search.events.focus(); search.autofilled=true; search.value="saved-user"; search.events.input();
+  assert.equal(search.value,"");
+  search.autofilled=false; search.value="saved-user"; search.events.input(); search.events.blur();
+  assert.equal(search.readOnly,true);
+  const submit={preventDefault(){this.prevented=true;}};
+  $("history-search-form").events.submit(submit);
+  assert.equal(submit.prevented,true);
+  assert.deepEqual(queries,["/api/sessions?limit=30&q=saved-user"]);
+  context.window.LabHistory.reset();
+  pending.resolve([]); await pending.promise; await Promise.resolve();
+  assert.equal(search.value,"");
+  assert.equal($("history-status").textContent,"");
+  assert.equal($("session-list").cleared,true);
+  assert.equal($("more-session-history").hidden,true);
   assert.equal($("session-sidebar").hidden,true);
   const key=extra=>({key:"b",ctrlKey:true,preventDefault(){this.prevented=true;},...extra});
   const event=key(); events.keydown(event);
@@ -443,6 +466,6 @@ function historyChecks() {
   media.matches=false; media.changed(); assert.equal($("session-sidebar").hidden,false,"mobile close must not overwrite desktop preference");
 }
 
-(async()=>{await demoChecks(); await topologyReviewChecks();await previewChecks();await topologyPathChecks();repairTimelineChecks();await replayChecks();replayLinkChecks();await sameNameReplayChecks();await commandOutputChecks();historyChecks();
+(async()=>{await demoChecks(); await topologyReviewChecks();await previewChecks();await topologyPathChecks();repairTimelineChecks();await replayChecks();replayLinkChecks();await sameNameReplayChecks();await commandOutputChecks();await historyChecks();
   console.log("Workspace interactions passed: stable topology, path evidence, load races, stale results, video seek/play and responsive Ctrl+B sidebar");
 })().catch(error=>{console.error(error);process.exitCode=1;});

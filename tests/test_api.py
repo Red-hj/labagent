@@ -5,7 +5,7 @@ import threading
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 from labagent.server import create_server
 from labagent.store import Store
@@ -13,6 +13,9 @@ from test_engine import ROOT, case
 
 
 class ApiTests(unittest.TestCase):
+    def setUp(self):
+        self.client = build_opener(HTTPCookieProcessor())
+
     @classmethod
     def setUpClass(cls):
         folder = ROOT / "runtime" / "tests"
@@ -36,7 +39,7 @@ class ApiTests(unittest.TestCase):
         if payload is not None:
             options.update(data=json.dumps(payload).encode(), method="POST")
             options["headers"].setdefault("Content-Type", "application/json")
-        with urlopen(Request(self.base + path, **options), timeout=5) as response:
+        with self.client.open(Request(self.base + path, **options), timeout=5) as response:
             return response.status, json.loads(response.read())
 
     def test_health_and_cases(self):
@@ -111,12 +114,12 @@ class ApiTests(unittest.TestCase):
         event = next(item for item in history["events"] if item["id"] == history["first_issue_id"])
         self.assertEqual(event["seconds"], 3)
         url = self.base + "/api/demos/operation_history/video"
-        with urlopen(Request(url, headers={"Range": "bytes=0-15"}), timeout=5) as response:
+        with self.client.open(Request(url, headers={"Range": "bytes=0-15"}), timeout=5) as response:
             self.assertEqual(response.status, 206)
             self.assertEqual(len(response.read()), 16)
             self.assertTrue(response.headers["Content-Range"].startswith("bytes 0-15/"))
         with self.assertRaises(HTTPError) as denied:
-            urlopen(Request(url, headers={"Range": "bytes=999999999-"}), timeout=5)
+            self.client.open(Request(url, headers={"Range": "bytes=999999999-"}), timeout=5)
         self.assertEqual(denied.exception.code, 416)
 
     def test_actual_repair_demo_is_recomputed_and_saved_with_the_session(self):
@@ -185,12 +188,12 @@ class ApiTests(unittest.TestCase):
     def test_recording_upload_and_status_use_the_same_saved_video(self):
         from labagent.recordings import Recordings
         with patch("labagent.recordings.available", return_value=True), patch.object(Recordings, "_process"):
-            with urlopen(Request(self.base + "/api/recordings", data=b"test-video", headers={"Content-Type": "video/mp4", "X-Recording-Name": "test.mp4"}), timeout=5) as response:
+            with self.client.open(Request(self.base + "/api/recordings", data=b"test-video", headers={"Content-Type": "video/mp4", "X-Recording-Name": "test.mp4"}), timeout=5) as response:
                 self.assertEqual(response.status, 202)
                 job = json.load(response)
             status = self.request("/api/recordings/" + job["id"])[1]
             self.assertEqual(status["status"], "queued")
-            with urlopen(Request(self.base + status["video_url"], headers={"Range": "bytes=-5"}), timeout=5) as response:
+            with self.client.open(Request(self.base + status["video_url"], headers={"Range": "bytes=-5"}), timeout=5) as response:
                 self.assertEqual(response.read(), b"video")
 
     def test_session_modes_cannot_be_mixed(self):
@@ -203,7 +206,7 @@ class ApiTests(unittest.TestCase):
     def test_screenshot_upload_status_and_preview_share_the_same_media_id(self):
         from labagent.recordings import Recordings, write_status
         with patch("labagent.recordings.available", return_value=True), patch.object(Recordings, "_process"):
-            with urlopen(Request(self.base + "/api/recordings", data=b"image-bytes", headers={"Content-Type":"image/png", "X-Recording-Name":"error.png"}), timeout=5) as response:
+            with self.client.open(Request(self.base + "/api/recordings", data=b"image-bytes", headers={"Content-Type":"image/png", "X-Recording-Name":"error.png"}), timeout=5) as response:
                 job = json.load(response)
             self.assertEqual(job["kind"], "image")
             folder = self.server.recordings.folder(job["id"])
@@ -213,11 +216,11 @@ class ApiTests(unittest.TestCase):
             status = self.request("/api/recordings/" + job["id"])[1]
             self.assertEqual(status["regions"][0]["line"], 1)
             self.assertEqual(status["transcript"], "Error: failed\n")
-            with urlopen(self.base + job["image_url"], timeout=5) as response:
+            with self.client.open(self.base + job["image_url"], timeout=5) as response:
                 self.assertEqual(response.headers["Content-Type"], "image/jpeg")
                 self.assertEqual(response.read(), b"normalized-preview")
             with self.assertRaises(HTTPError) as error:
-                urlopen(self.base + "/api/recordings/" + job["id"] + "/video", timeout=5)
+                self.client.open(self.base + "/api/recordings/" + job["id"] + "/video", timeout=5)
             self.assertEqual(error.exception.code, 404)
 
     def test_session_repair_cycle_and_learning_record(self):
@@ -265,7 +268,7 @@ class ApiTests(unittest.TestCase):
         payload = case(); payload["session_id"] = "f" * 32
         with self.assertRaises(HTTPError) as context:
             self.request("/api/diagnose", payload)
-        self.assertEqual(context.exception.code, 400)
+        self.assertEqual(context.exception.code, 404)
 
     def test_missing_saved_session_has_a_specific_error(self):
         with self.assertRaises(HTTPError) as context:
@@ -281,7 +284,7 @@ class ApiTests(unittest.TestCase):
         payload = stages()[0]
         with patch.dict(os.environ, ENV), patch("labagent.investigation.chat_completion", side_effect=lambda messages, **kwargs: completion(messages)):
             request = Request(self.base + "/api/diagnose/stream", data=json.dumps(payload).encode(), headers={"Content-Type":"application/json"})
-            with urlopen(request, timeout=5) as response:
+            with self.client.open(request, timeout=5) as response:
                 self.assertIn("application/x-ndjson", response.headers["Content-Type"])
                 events = [json.loads(line) for line in response if line.strip()]
         self.assertEqual(events[0]["stage"], "received")
@@ -303,7 +306,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(context.exception.code, 400)
 
     def test_static_page_and_no_path_traversal(self):
-        with urlopen(self.base + "/") as response:
+        with self.client.open(self.base + "/") as response:
             self.assertIn("LabAgent", response.read().decode())
             self.assertIn("frame-ancestors", response.headers["Content-Security-Policy"])
         with self.assertRaises(HTTPError):

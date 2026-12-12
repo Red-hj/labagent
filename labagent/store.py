@@ -92,10 +92,9 @@ class Store:
         with self.connect() as db:
             access, access_values = "", ()
             if personal:
-                access = """ AND (NOT EXISTS(SELECT 1 FROM personal_resources p WHERE p.kind='session' AND p.resource_id=summaries.session_id)
-                    OR EXISTS(SELECT 1 FROM personal_resources p WHERE p.kind='session' AND p.resource_id=summaries.session_id
+                access = """ AND EXISTS(SELECT 1 FROM personal_resources p WHERE p.kind='session' AND p.resource_id=summaries.session_id
                         AND (p.owner_id=? OR p.owner_id=? OR p.owner_id IN
-                            (SELECT 'room:'||room_id FROM personal_room_members WHERE user_id=?))))"""
+                            (SELECT 'room:'||room_id FROM personal_room_members WHERE user_id=?)))"""
                 access_values = (user_id, 'room:' + room_id if room_id else None, user_id)
             rows = db.execute("""WITH grouped AS (SELECT session_id, MIN(id) AS first_id, MAX(id) AS last_id,
                               COUNT(*) AS requests FROM attempts GROUP BY session_id), summaries AS (""" + fields + """)

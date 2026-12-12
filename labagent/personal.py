@@ -252,12 +252,10 @@ class Personal:
     def owns(self, kind, resource_id, user_id=None, room_id=None):
         with self.store.connect() as db:
             row = db.execute("SELECT owner_id FROM personal_resources WHERE kind=? AND resource_id=?", (kind, resource_id)).fetchone()
-            if not row:
-                return True  # Existing team records retain their original sharing scope.
-            owner = row[0]
-            if owner == user_id:
+            owner = row[0] if row else None
+            if owner and owner == user_id:
                 return True
-            if owner.startswith("room:"):
+            if owner and owner.startswith("room:"):
                 room = owner[5:]
                 return room == room_id or bool(user_id and db.execute("SELECT 1 FROM personal_room_members WHERE user_id=? AND room_id=?", (user_id, room)).fetchone())
             if kind == "recording" and room_id:
@@ -301,7 +299,8 @@ def restore_personal_tables(source, target):
                 if kind not in ("session", "recording") or not isinstance(rid, str) or not re.fullmatch(r"[a-f0-9]{32}", rid):
                     raise ValueError("备份中的个人资料归属无效")
                 room_owner = isinstance(owner, str) and owner.startswith("room:") and target.execute("SELECT 1 FROM rooms WHERE id=?", (owner[5:],)).fetchone()
-                if owner not in users and not room_owner:
+                guest_owner = isinstance(owner, str) and re.fullmatch(r"guest:[a-f0-9]{64}", owner)
+                if owner not in users and not room_owner and not guest_owner:
                     raise ValueError("备份缺少资料所属的账号或共享实验")
                 if kind == "session" and not target.execute("SELECT 1 FROM attempts WHERE session_id=?", (rid,)).fetchone():
                     raise ValueError("备份缺少个人对话")

@@ -151,8 +151,8 @@
 }
 
 /* Crisp Soft Search Input */
+#history-search-form { display: block; flex: none; margin: 0; }
 #history-search {
-  flex-shrink: 0;
   box-sizing: border-box;
   width: 100%;
   padding: 7.5px 12px;

@@ -9,7 +9,7 @@ import threading
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPCookieProcessor, Request, build_opener
 import zipfile
 
 from labagent import knowledge
@@ -175,13 +175,14 @@ class WorkspaceArchiveTests(unittest.TestCase):
 
 class WorkspaceHttpTests(unittest.TestCase):
     def setUp(self):
+        self.client = build_opener(HTTPCookieProcessor())
         base = ROOT / "runtime/tests"
         base.mkdir(parents=True, exist_ok=True)
         self.temp = tempfile.TemporaryDirectory(dir=base)
         self.addCleanup(self.temp.cleanup)
         self.folder = Path(self.temp.name)
         self.auth = "Basic " + base64.b64encode(b"labagent:workspace-test").decode()
-        env = patch.dict(os.environ, ENV)
+        env = patch.dict(os.environ, {**ENV, "LABAGENT_MAINTENANCE_PASSWORD": "test-maintenance"})
         env.start(); self.addCleanup(env.stop)
         self.complete = completion
         def run(payload, database, **kwargs):
@@ -201,6 +202,8 @@ class WorkspaceHttpTests(unittest.TestCase):
 
     def request(self, base, path, payload=None, *, binary=False, auth=True, headers=None):
         values = {"Authorization": self.auth} if auth else {}
+        if path in ("/api/workspace/backup", "/api/workspace/restore"):
+            values["X-LabAgent-Maintenance"] = "test-maintenance"
         values.update(headers or {})
         if binary:
             data = payload
@@ -210,7 +213,8 @@ class WorkspaceHttpTests(unittest.TestCase):
             values["Content-Type"] = "application/json"
         else:
             data = None
-        with urlopen(Request(base + path, data=data, headers=values), timeout=15) as response:
+        client = self.client if auth else build_opener()
+        with client.open(Request(base + path, data=data, headers=values), timeout=15) as response:
             return response.read() if response.headers["Content-Type"] == "application/zip" else json.load(response)
 
     def test_full_roundtrip_keeps_invite_tasks_original_image_conversation_and_report(self):
@@ -225,6 +229,8 @@ class WorkspaceHttpTests(unittest.TestCase):
         (media / "transcript.log").write_text("终端输出", encoding="utf-8")
         status = {"id": image_id, "status": "ready", "kind": "image", "suffix": ".png", "regions": []}
         (media / "status.json").write_text(json.dumps(status), encoding="utf-8")
+        with patch.object(source.recordings, "upload", return_value=status):
+            self.request(base, "/api/recordings", {})
         room = self.request(base, room_path, {"actor": "甲", "member_id": "a", "action": "materials", "recordings": [image_id],
             "patches": [{"name": k, "content": v, "base_revision": 0} for k, v in payload["configs"].items()]})
         room = self.request(base, room_path, {"actor": "甲", "member_id": "a", "action": "task", "title": "检查网关", "assignee": "乙"})
@@ -242,7 +248,7 @@ class WorkspaceHttpTests(unittest.TestCase):
         self.assertEqual(returned["tasks"][0]["title"], "检查网关")
         self.assertEqual(returned["materials"], room["materials"])
         self.assertEqual(self.request(new_base, "/api/recordings/" + image_id)["transcript"], "终端输出")
-        with urlopen(Request(new_base + "/api/recordings/" + image_id + "/image", headers={"Authorization": self.auth})) as response:
+        with self.client.open(Request(new_base + "/api/recordings/" + image_id + "/image", headers={"Authorization": self.auth})) as response:
             self.assertEqual(response.read(), b"test-preview-image")
         with patch("labagent.knowledge.NOTES_DIR", restored.workspace.notes):
             self.assertIn("course-a", self.request(new_base, "/api/knowledge/scopes")["scopes"])
@@ -261,6 +267,9 @@ class WorkspaceHttpTests(unittest.TestCase):
     def test_backup_and_restore_require_team_login_and_same_site(self):
         server, base = self.start_server("access")
         for path in ("/api/workspace/backup", "/api/workspace/restore"):
+            with self.subTest(path=path), self.assertRaises(HTTPError) as denied:
+                self.request(base, path, b"bad", binary=True, headers={"X-LabAgent-Maintenance": ""})
+            self.assertEqual(denied.exception.code, 403)
             with self.subTest(path=path), self.assertRaises(HTTPError) as denied:
                 self.request(base, path, b"bad", binary=True, auth=False)
             self.assertEqual(denied.exception.code, 401)
