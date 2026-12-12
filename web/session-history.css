@@ -563,27 +563,35 @@ html[data-theme="dark"] .theme-sun { display: inline-grid; }
 .replay-library .demo-panel { margin: 10px 0 0; }
 .analysis-overview {
   position: relative;
-  min-height: 44px;
-  margin: 0 0 16px;
-  padding: 8px 12px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 11px;
-  background: var(--bg-surface-solid);
+  margin-bottom: 12px;
 }
-.analysis-overview .diagnosis-progress { margin-inline-end: 88px; }
+.analysis-overview .diagnosis-progress { position: absolute; inset: 0 auto auto 2px; height: 36px; }
 .analysis-details > summary {
-  position: absolute;
-  inset: 8px 10px auto auto;
-  padding: 4px 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  margin-left: auto;
+  padding-inline: 8px;
+  min-height: 36px;
   cursor: pointer;
   border-radius: 6px;
   font-size: 13px;
-  font-weight: 650;
+  font-weight: 500;
   color: var(--text-secondary);
 }
-.analysis-details > summary:hover { color: var(--text-primary); }
-.analysis-details-body { margin-top: 8px; padding: 12px 2px 2px; border-top: 1px solid var(--border-subtle); }
-.analysis-overview:has(.diagnosis-progress[hidden]) .analysis-details-body { margin-top: 30px; }
+.analysis-details > summary::-webkit-details-marker { display: none; }
+.analysis-details > summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.analysis-details[open] > summary::after { transform: translateY(2px) rotate(225deg); }
+.analysis-details > summary:hover { background: var(--bg-segmented); color: var(--text-primary); }
+.analysis-details-body { margin-top: 6px; padding: 14px; background: var(--bg-surface-solid); border-radius: 12px; }
 @media (max-width: 520px) {
   header { grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px; }
   header .workspace-nav { padding: 3px; gap: 0; }
@@ -596,10 +604,15 @@ html[data-theme="dark"] .theme-sun { display: inline-grid; }
   .header-device .devices-entry { min-width: 30px; padding: 0 5px; }
   #devices-entry-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .result-toolbar { gap: 6px; }
-  .result-nav { gap: 2px; }
-  .result-nav button { padding-inline: 7px; font-size: 12px; }
+  .result-nav { gap: 12px; }
+  .result-nav button { font-size: 13px; }
   .result-toolbar-meta { gap: 5px; }
-  .result-toolbar-meta .report-button { padding-inline: 8px; font-size: 12px; }
+  .report-button { padding-inline: 4px; font-size: 12px; }
+  .diagnosis-progress li { gap: 4px; font-size: 12px; }
+  .diagnosis-progress li:not(:last-child)::after { margin-inline: 0 4px; width: 9px; }
+  .analysis-details > summary { font-size: 12px; padding-inline: 4px; }
+  .learning-panel, .learning-actions { gap: 6px; font-size: 12px; }
+  .learning-actions button { padding: 7px 8px; }
   .composer-row { gap: 4px; padding-inline: 6px; }
   .composer-text #problem, .composer-text #followup-message { font-size: 16px; }
 }
@@ -649,7 +662,6 @@ html[data-theme="dark"] .theme-sun { display: inline-grid; }
     pointer-events: auto;
     transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
   }
-  .conversation { max-height: 65dvh; }
 }
 @media(max-width:480px) {
   .history-material-dialog { padding: 16px; }

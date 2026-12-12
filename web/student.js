@@ -136,7 +136,10 @@ function syncContinuation() {
   const changes = [added && `新增 ${added} 份`, updated && `更新 ${updated} 份`, removed && `移除 ${removed} 份`].filter(Boolean);
   const status = changes.join(" · ") || (roomNeedsReview ? "协作材料已变更" : "");
   $("continuation-status").hidden = !continuing;
-  $("chat-shortcuts").hidden = !continuing;
+  const guided = window.LabLearning?.enabled();
+  $("chat-shortcuts").hidden = !continuing || (guided && !status);
+  $("learning-check").hidden = Boolean(status);
+  $("learning-panel").hidden = !guided || !continuing || Boolean(activeRequest);
   $("chat-shortcuts").dataset.state = status ? "pending" : "ready";
   $("verify-latest").classList.toggle("is-primary-stage", Boolean(added || updated || roomNeedsReview));
   $("shortcut-hint").hidden = !status;
@@ -182,7 +185,7 @@ function setBusy(value) {
   $("analysis-result").setAttribute("aria-busy", String(busy));
   window.LabConversation.configureMaterials($("material-list"), {busy});
   window.LabConversation.configureMaterials($("submitted-material-list"), {busy});
-  for (const control of document.querySelectorAll(".interaction-actions button,.chat-shortcuts button,.request button,.request textarea,.chat-retry,.operation-analyze")) control.disabled = busy || legacySession;
+  for (const control of document.querySelectorAll(".interaction-actions button,.learning-actions button,.chat-shortcuts button,.request button,.request textarea,.chat-retry,.operation-analyze")) control.disabled = busy || legacySession;
   syncContinuation();
   syncWorkspaceLayout();
   window.LabKnowledge?.sync();
@@ -815,10 +818,13 @@ function beginRequest(type, text) {
   requestFailed = false;
   activeRequest = {type, text, sessionId, execution:window.LabExecution.initial(sessionId), started:Date.now(), lastActivity:Date.now(), received:false}; setBusy(true);
   dismissToast(); $("message").textContent = ""; $("request-status").hidden = true;
-  window.LabConversation.renderProgress($("processing-events"), []); $("processing-progress").hidden = false; $("processing-progress").open = false;
+  $("task-status-bar").append($("processing-progress"));
+  window.LabConversation.renderProgress($("processing-events"), []);
+  $("processing-progress").hidden = false;
+  $("processing-progress").open = false;
   $("empty-result").hidden = true; $("analysis-result").hidden = false;
   syncWorkspaceLayout();
-  $("analysis-details").hidden = !sessionId;
+  $("analysis-overview").hidden = !sessionId;
   pendingTurn(text);
   clearInterval(requestTimer); requestTimer = setInterval(updatePendingTime,1000);
   return activeRequest;
@@ -827,7 +833,10 @@ function finishRequest(state, text) {
   requestFailed = state === "error";
   clearInterval(requestTimer); requestTimer = null;
   $("request-status").hidden = true; setBusy(false);
-  $("processing-progress").open = false;
+  const progress = $("processing-progress");
+  progress.open = false;
+  progress.hidden = !$("processing-events").children.length;
+  if (state === "success") $("analysis-details-body").append(progress);
   if (state === "cancelled") {
     window.LabConversation.stopPending($("conversation"), text);
     message(text);
@@ -956,7 +965,8 @@ function showResult(result, input, restoring = false) {
     if (!restoring) roomNeedsReview = false;
   }
   window.LabLearning?.show(result);
-  $("analysis-details").hidden = false;
+  $("analysis-overview").hidden = false;
+  if (restoring) $("processing-progress").hidden = true;
   window.LabPersonal.setResult(result);
   $("memory-used").hidden = !result.memory_used?.length;
   $("memory-used").textContent = "本轮参考记忆：" + (result.memory_used || []).map(item => item.title).join("、");
@@ -1055,7 +1065,7 @@ function updateSessionOverview(result, analysis) {
   const kind = status === "cancelled" ? "cancelled" : status !== "ok" ? "error" : complete ? "passed" : "active";
   const summary = checks.length ? label + ` · 目标 ${passed}/${checks.length}` : label;
   bar.replaceChildren(element("span", summary, "overview-chip is-" + kind));
-  bar.hidden = false;
+  bar.hidden = label === "排查中" && !checks.length;
 }
 
 function resolvePastedMaterialName(text) {
@@ -1311,7 +1321,7 @@ async function start() {
 
   const health = await connectService(); serviceState = "ready"; diagnosisBackend = health.diagnosis_backend || "local"; modelReady = health.diagnosis_configured ?? health.llm_configured; online = health.online; videoReady = health.replay_available; setBusy(false);
   if (online) {
-    $("save-report").textContent = "下载实验报告";
+    $("report-label").textContent = "下载实验报告";
   }
   window.LabHistory.refresh();
   if (await window.LabWorkspace.start()) { await restoreTask(); return; }

@@ -32,10 +32,10 @@ window.LabLearning = (() => {
     try {
       const data = await callbacks.api("/api/learning");
       active = data.enabled; unlocked = data.solution_unlocked;
-      get("learning-panel").hidden = !active;
       get("learning-solution-option").disabled = !unlocked;
       get("learning-unlock").hidden = !data.can_unlock;
       if (active) {
+        get("learning-controls").append(get("interaction-actions"));
         document.querySelectorAll('.interaction-actions [data-intent="repair"]').forEach(button => { button.textContent = "引导我做下一步"; });
         get("learning-level").title = "操作后发回观察结果，需要时可以拆解当前步骤。";
       }
@@ -69,5 +69,15 @@ window.LabLearning = (() => {
     } catch (_) { if (epoch !== accessEpoch) return; unlocked = false; level = 1; get("learning-level").value = "1"; get("learning-solution-option").disabled = true; }
   }
   return {init, apply, show, enabled:() => active,
-    reset:() => { accessEpoch++; level = 1; get("learning-level").value = "1"; get("learning-current").hidden = true; refreshAccess(); }};
+    reset:() => {
+      accessEpoch++;
+      level = 1;
+      get("learning-level").value = "1";
+      get("learning-current").hidden = true;
+      get("learning-options").open = false;
+      get("learning-unlock").open = false;
+      get("learning-code").value = "";
+      get("learning-note").hidden = true;
+      refreshAccess();
+    }};
 })();
