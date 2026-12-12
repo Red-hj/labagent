@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 from labagent import knowledge
 from labagent.server import create_server
@@ -61,6 +61,7 @@ class CourseKnowledgeTests(CourseKnowledgeFixture):
 class CourseKnowledgeApiTests(CourseKnowledgeFixture):
     def setUp(self):
         super().setUp()
+        self.client = build_opener(HTTPCookieProcessor())
         self.server = create_server(0,Path(self.temp.name)/"sessions.sqlite3")
         thread = threading.Thread(target=self.server.serve_forever,daemon=True); thread.start()
         def stop():
@@ -69,7 +70,7 @@ class CourseKnowledgeApiTests(CourseKnowledgeFixture):
         self.base = f"http://127.0.0.1:{self.server.server_port}"
 
     def request(self,path,payload=None):
-        with urlopen(Request(self.base+path,data=json.dumps(payload).encode() if payload is not None else None,
+        with self.client.open(Request(self.base+path,data=json.dumps(payload).encode() if payload is not None else None,
                              headers={"Content-Type":"application/json"}),timeout=15) as response:
             return json.load(response)
 

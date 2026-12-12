@@ -6,6 +6,7 @@ window.LabHistory = (() => {
   let c, rows = [], current = null, token = 0, timer, controller, snapshot = null, materialToken = 0;
   let deleteTarget = null, deleting = false;
   let desktopHidden = true;
+  let searchText = "";
   try { desktopHidden = localStorage.getItem("labagent-history-hidden") !== "false"; } catch {}
   const labels = {needs_information:"继续排查", verified_from_observations:"已核验", resolved_by_user_report:"已恢复", goals_pending:"目标待完成", comparison_complete:"对照完成"};
 
@@ -79,12 +80,24 @@ window.LabHistory = (() => {
       item.append(link, remove); list.append(item);
     }
   }
+  function reset() {
+    clearTimeout(timer); controller?.abort(); ++token; ++materialToken;
+    rows = []; current = snapshot = deleteTarget = null;
+    $("history-search").value = searchText = "";
+    $("history-status").textContent = "";
+    $("session-list").replaceChildren();
+    $("more-session-history").hidden = true;
+    $("history-material-content").replaceChildren();
+    for (const id of ["history-material-dialog", "delete-session-dialog"]) {
+      if ($(id).open) $(id).close();
+    }
+  }
   async function refresh(more = false) {
     const mine = ++token;
     controller?.abort(); controller = new AbortController();
     $("more-session-history").disabled = true;
     if (!more) $("history-status").textContent = "正在读取历史记录…";
-    const query = new URLSearchParams({limit:String(pageSize), q:$("history-search").value.trim()});
+    const query = new URLSearchParams({limit:String(pageSize), q:searchText.trim()});
     if (more && rows.length) query.set("before", rows.at(-1).cursor);
     try {
       const page = await c.api("/api/sessions?" + query, undefined, {signal:controller.signal});
@@ -92,10 +105,13 @@ window.LabHistory = (() => {
       const combined = more ? [...rows, ...page] : page;
       rows = [...new Map(combined.map(row => [row.session_id,row])).values()];
       renderList();
-      $("history-status").textContent = rows.length ? "" : $("history-search").value.trim() ? "没有找到匹配的对话。" : "还没有历史对话。开始排查后，会自动保存在这里。";
+      $("history-status").textContent = rows.length ? "" : searchText.trim() ? "没有找到匹配的对话。" : "还没有历史对话。开始排查后，会自动保存在这里。";
       $("more-session-history").hidden = page.length < pageSize;
     } catch (error) {
-      if (mine === token && error.name !== "AbortError") $("history-status").textContent = "历史记录加载失败：" + error.message + " 点击刷新重试。";
+      if (mine === token && error.name !== "AbortError") {
+        if (error.status === 401) reset();
+        $("history-status").textContent = "历史记录加载失败：" + error.message + " 点击刷新重试。";
+      }
     } finally { if (mine === token) $("more-session-history").disabled = false; }
   }
   function activate(id) {
@@ -190,7 +206,22 @@ window.LabHistory = (() => {
     $("new-conversation").addEventListener("click", () => { if (!c.busy()) { closeDrawer(); c.newConversation(); } });
     $("refresh-session-history").addEventListener("click", () => refresh());
     $("more-session-history").addEventListener("click", () => refresh(true));
-    $("history-search").addEventListener("input", () => { clearTimeout(timer); controller?.abort(); ++token; timer = setTimeout(() => refresh(),250); });
+    const search = $("history-search");
+    search.value = "";
+    search.addEventListener("focus", () => { search.readOnly = false; search.value = searchText; });
+    search.addEventListener("blur", () => { search.readOnly = true; });
+    $("history-search-form").addEventListener("submit", event => {
+      event.preventDefault(); clearTimeout(timer); refresh();
+    });
+    search.addEventListener("input", () => {
+      // Only an edit in the search field should become a server-side query.
+      if (search.readOnly || search.matches(":is(:autofill, :-webkit-autofill)")) {
+        search.value = searchText;
+        return;
+      }
+      searchText = search.value;
+      clearTimeout(timer); controller?.abort(); ++token; timer = setTimeout(() => refresh(),250);
+    });
     narrow.addEventListener("change", () => drawer(!narrow.matches && !desktopHidden, false));
     drawer(!narrow.matches && !desktopHidden, false);
     document.addEventListener("keydown", event => {
@@ -207,5 +238,5 @@ window.LabHistory = (() => {
       }
     });
   }
-  return {init,refresh,activate,setSnapshot,renderTurns,closeDrawer};
+  return {init,reset,refresh,activate,setSnapshot,renderTurns,closeDrawer};
 })();

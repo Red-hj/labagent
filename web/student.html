@@ -62,8 +62,11 @@
       <button id="sidebar-knowledge" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a1 1 0 0 1 1-1h5l2 2h8a1 1 0 0 1 1 1v2M3 8v11h16l3-9H6l-3 9"/></svg>资料库</button>
       <button id="open-replay-library" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v14H4zM10 9l5 3-5 3z"/></svg>样例与回放</button>
     </nav>
-    <label for="history-search" class="sr-only">搜索历史对话</label>
-    <input id="history-search" type="search" placeholder="搜索历史…" maxlength="200" autocomplete="off">
+    <form id="history-search-form" role="search" autocomplete="off">
+      <label for="history-search" class="sr-only">搜索历史对话</label>
+      <input id="history-search" name="history_query" type="search" placeholder="搜索历史…" maxlength="200"
+             autocomplete="off" autocapitalize="none" spellcheck="false" data-1p-ignore data-lpignore="true" readonly>
+    </form>
     <div class="sidebar-scroll">
       <div class="history-list-heading"><span>最近记录</span></div>
       <p id="history-status" class="history-status" role="status" aria-live="polite">正在读取历史记录…</p>

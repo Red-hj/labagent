@@ -7,7 +7,7 @@ import threading
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 from labagent.material_service import MaterialService
 from labagent.server import create_server
@@ -17,6 +17,7 @@ from test_investigation import ROOT, ENV, stages, completion
 
 class CloudWebTests(unittest.TestCase):
     def setUp(self):
+        self.client = build_opener(HTTPCookieProcessor())
         folder = ROOT / "runtime/tests"
         folder.mkdir(parents=True, exist_ok=True)
         self.temp = tempfile.TemporaryDirectory(dir=folder)
@@ -52,7 +53,7 @@ class CloudWebTests(unittest.TestCase):
 
     def request(self, base, path, payload=None):
         data = json.dumps(payload, ensure_ascii=False).encode() if payload is not None else None
-        with urlopen(Request(base + path, data=data, headers={"Content-Type": "application/json"}), timeout=15) as response:
+        with self.client.open(Request(base + path, data=data, headers={"Content-Type": "application/json"}), timeout=15) as response:
             return json.load(response)
 
     def test_followup_after_web_restart_keeps_cloud_session_materials_and_report(self):
@@ -90,7 +91,7 @@ class CloudWebTests(unittest.TestCase):
 
     def test_stream_reports_cloud_stages_and_saves_result(self):
         base = self.start_server()
-        with urlopen(Request(base + "/api/diagnose/stream", data=json.dumps(stages()[0]).encode(),
+        with self.client.open(Request(base + "/api/diagnose/stream", data=json.dumps(stages()[0]).encode(),
                              headers={"Content-Type": "application/json"}), timeout=15) as response:
             events = [json.loads(line) for line in response if line.strip()]
         progress = [event["stage"] for event in events if event["type"] == "progress"]
@@ -106,7 +107,7 @@ class CloudWebTests(unittest.TestCase):
                 raise ValueError("运行时返回 HTTP 401，请检查入站认证")
         base = self.start_server(factory=lambda session: FailedClient())
         with patch("labagent.server.run_workflow", side_effect=AssertionError("must use selected cloud backend")):
-            with urlopen(Request(base + "/api/diagnose/stream", data=json.dumps(stages()[0]).encode(),
+            with self.client.open(Request(base + "/api/diagnose/stream", data=json.dumps(stages()[0]).encode(),
                                  headers={"Content-Type": "application/json"}), timeout=15) as response:
                 events = [json.loads(line) for line in response if line.strip()]
         self.assertEqual(events[-1]["type"], "error")

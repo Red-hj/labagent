@@ -6,6 +6,7 @@ import os
 import base64
 import hmac
 import hashlib
+import secrets
 from pathlib import Path
 import re
 import threading
@@ -70,6 +71,10 @@ class Handler(BaseHTTPRequestHandler):
         if getattr(self, "_clear_personal_cookie", False):
             self.send_header("Set-Cookie", COOKIE + "=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0" +
                 ("; Secure" if self.server.public_url else ""))
+        if getattr(self, "_new_guest", None):
+            self.send_header("Set-Cookie", "labagent_guest=" + self._new_guest +
+                "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" + str(LIFETIME) +
+                ("; Secure" if self.server.public_url else ""))
         super().end_headers()
 
     def reply(self, value, status=200, download=False, cookie=None):
@@ -110,16 +115,32 @@ class Handler(BaseHTTPRequestHandler):
         value = self.headers.get("X-LabAgent-Room") or parse_qs(urlparse(self.path).query).get("room", [""])[0]
         return value if re.fullmatch(r"[a-f0-9]{32}", value) else None
 
+    def history_owner(self, user, *, create=False):
+        if user:
+            return user["id"]
+        try:
+            cookie = SimpleCookie(self.headers.get("Cookie", "")).get("labagent_guest")
+        except CookieError:
+            cookie = None
+        if cookie and re.fullmatch(r"[0-9a-f]{64}", cookie.value):
+            token = cookie.value
+        else:
+            token = getattr(self, "_new_guest", None)
+            if not token:
+                if not create:
+                    return None
+                token = self._new_guest = secrets.token_hex(32)
+        return "guest:" + hashlib.sha256(token.encode()).hexdigest()
+
     def can_read(self, kind, resource_id):
         user = self.personal_user(strict=False)
-        return self.server.personal.owns(kind, resource_id, user["id"] if user else None, self.room_capability())
+        return self.server.personal.owns(kind, resource_id, self.history_owner(user), self.room_capability())
 
     def accessible_task(self, task_id):
         task = self.server.tasks.get(task_id)
         user = self.personal_user(strict=False)
-        if task and ((task["owner"] and user and task["owner"] == user["id"]) or
-                     (task["room_id"] and task["room_id"] == self.room_capability()) or
-                     (not task["owner"] and not task["room_id"])):
+        if task and ((task["owner"] and task["owner"] == self.history_owner(user)) or
+                     (task["room_id"] and task["room_id"] == self.room_capability())):
             return {key: value for key, value in task.items() if key != "owner"}
         return None
 
@@ -303,15 +324,13 @@ class Handler(BaseHTTPRequestHandler):
                 user = self.personal_user()
                 return self.reply(self.store.sessions(limit=int(query.get("limit", ["30"])[0]),
                     before=int(query["before"][0]) if "before" in query else None, query=query.get("q", [""])[0],
-                    personal=True, user_id=user["id"] if user else None, room_id=self.room_capability()))
+                    personal=True, user_id=self.history_owner(user), room_id=self.room_capability()))
             except SignInError:
                 raise
             except ValueError as error:
                 return self.reply({"error": str(error)}, 400)
         if match := re.fullmatch(r"/api/sessions/([a-f0-9]{32})(/export|/report)?", path):
-            if not self.can_read("session", match[1]):
-                return self.reply({"error": "会话不存在", "code": "session_not_found"}, 404)
-            history = self.store.history(match[1])
+            history = self.store.history(match[1]) if self.can_read("session", match[1]) else None
             if history:
                 if match[2] == "/report":
                     return self.reply({"markdown": generate_report(history)})
@@ -338,6 +357,9 @@ class Handler(BaseHTTPRequestHandler):
                        "/classroom.css": ("classroom.css", "text/css; charset=utf-8")})
         if path in assets:
             name, mime = assets[path]
+            if name in ("student.html", "index.html") and not self.personal_token():
+                # Establish one browser identity before parallel uploads or a streamed response.
+                self.history_owner(None, create=True)
             content = (ROOT / "web" / name).read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", mime)
@@ -533,9 +555,9 @@ class Handler(BaseHTTPRequestHandler):
                 user = self.personal_user()
                 length = int(self.headers.get("Content-Length", "0"))
                 result = self.server.recordings.upload(self.rfile, length, unquote(self.headers.get("X-Recording-Name", "recording.mp4")))
-                if user:
-                    with self.store.connect() as db:
-                        db.execute("INSERT INTO personal_resources VALUES ('recording',?,?)", (result["id"], user["id"]))
+                with self.store.connect() as db:
+                    db.execute("INSERT INTO personal_resources VALUES ('recording',?,?)",
+                               (result["id"], self.history_owner(user, create=True)))
                 return self.reply(result, 202)
             except ValueError as error:
                 self.close_connection = True
@@ -694,6 +716,8 @@ class Handler(BaseHTTPRequestHandler):
             if payload.get("room_id"):
                 payload = self.server.rooms.prepare_diagnosis(payload)
                 session = payload.get("session_id")
+                if session and not self.server.personal.owns("session", session, room_id=payload["room_id"]):
+                    return self.reply({"error": "会话不存在", "code": "session_not_found"}, 404)
                 self.server.personal.join_room(user["id"] if user else None, payload["room_id"])
             for recording in payload.get("recordings", []):
                 if not self.can_read("recording", recording):
@@ -755,7 +779,7 @@ class Handler(BaseHTTPRequestHandler):
                     lab_owner = user["id"]
             if path == "/api/diagnose/stream":
                 return self.stream_diagnosis(payload, session, room_id=shared_room, lab_owner=lab_owner,
-                    owner=user["id"] if user else None, task_id=task_id)
+                    owner=self.history_owner(user, create=True), task_id=task_id)
             try:
                 key = shared_room or session or "new"
                 with self.server.session_locks[hash(key) % len(self.server.session_locks)], progress_to(None, session_id=session):
@@ -791,7 +815,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("采集材料格式无效或超过当前材料上限")
             payload["configs"] = combined
         user = self.personal_user()
-        owner = "room:" + payload["room_id"] if payload.get("room_id") else user["id"] if user else None
+        owner = "room:" + payload["room_id"] if payload.get("room_id") else self.history_owner(user, create=True)
         result["memory_used"] = [{"kind": item["kind"], "title": item["title"]} for item in payload.get("personal_memory", [])]
         from .material_changes import compare_materials
         result["material_changes"] = compare_materials(
@@ -806,7 +830,7 @@ class Handler(BaseHTTPRequestHandler):
     def workspace_transfer(self):
         try:
             maintenance = os.environ.get("LABAGENT_MAINTENANCE_PASSWORD", "")
-            if maintenance or self.server.workspace.summary()["users"]:
+            if maintenance or self.server.public_url or self.server.team_password or self.server.workspace.summary()["users"]:
                 supplied = self.headers.get("X-LabAgent-Maintenance", "")
                 if not maintenance or not hmac.compare_digest(supplied.encode(), maintenance.encode()):
                     return self.reply({"error": "全站备份与恢复需要独立的维护口令，请维护人员配置 LABAGENT_MAINTENANCE_PASSWORD 后输入。"}, 403)

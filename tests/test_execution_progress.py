@@ -90,11 +90,15 @@ class ExecutionHandlerTests(unittest.TestCase):
 
     def request(self, path, payload):
         body = json.dumps(payload).encode()
-        raw = f"POST {path} HTTP/1.0\r\nHost: 127.0.0.1:{self.server.server_port}\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body
+        cookie = getattr(self, "cookie", "")
+        raw = f"POST {path} HTTP/1.0\r\n{cookie}Host: 127.0.0.1:{self.server.server_port}\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body
         sock = RequestSocket(raw)
         with patch.object(Handler, "log_message"):
             self.server.RequestHandlerClass(sock, ("127.0.0.1", 12345), self.server)
         head, body = sock.output.getvalue().split(b"\r\n\r\n", 1)
+        for field in head.decode().split("\r\n"):
+            if field.startswith("Set-Cookie: labagent_guest="):
+                self.cookie = "Cookie: " + field.split(": ", 1)[1].split(";")[0] + "\r\n"
         self.assertIn(b"200", head.split(b"\r\n")[0])
         return [json.loads(line) for line in body.splitlines() if line] if path.endswith("/stream") else json.loads(body)
 

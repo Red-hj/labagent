@@ -120,8 +120,10 @@ def restore_task_tables(source, target):
         return
     for row in source.execute("SELECT id,owner,room,session_id,state,input,events,message,updated FROM diagnosis_tasks"):
         task_id, owner, room, session, state, text, events, message, updated = row
+        if owner is not None and (not isinstance(owner, str) or not re.fullmatch(r"[a-f0-9]{32}|guest:[a-f0-9]{64}", owner)):
+            raise ValueError("备份任务归属无效")
         if not isinstance(task_id, str) or not re.fullmatch(r"[a-f0-9]{32}", task_id) or any(
-                value is not None and (not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{32}", value)) for value in (owner, room, session)):
+                value is not None and (not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{32}", value)) for value in (room, session)):
             raise ValueError("备份任务标识无效")
         payload, progress = json.loads(text), json.loads(events)
         if not isinstance(payload, dict) or not isinstance(progress, list) or not isinstance(message, str):

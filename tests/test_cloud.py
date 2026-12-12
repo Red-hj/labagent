@@ -32,6 +32,8 @@ class CloudApiTests(unittest.TestCase):
 
     def request(self, path, payload=None, *, auth=True, headers=None):
         values = {"Host": "labagent-test.onrender.com", **(headers or {})}
+        if hasattr(self, "guest_cookie"):
+            values.setdefault("Cookie", self.guest_cookie)
         if auth:
             values.setdefault("Authorization", self.authorization)
         data = None
@@ -40,6 +42,11 @@ class CloudApiTests(unittest.TestCase):
             values.update({"Content-Type": "application/json"})
             values.setdefault("Origin", self.origin)
         with urlopen(Request(self.base + path, data=data, headers=values), timeout=5) as response:
+            # Simulate HTTPS cookie handling on the local HTTP test server.
+            for cookie in response.headers.get_all("Set-Cookie", []):
+                if cookie.startswith("labagent_guest="):
+                    self.assertIn("Secure", cookie)
+                    self.guest_cookie = cookie.split(";")[0]
             body = response.read().decode()
             return json.loads(body) if response.headers["Content-Type"].startswith("application/json") else body
 

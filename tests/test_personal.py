@@ -128,7 +128,7 @@ class PersonalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "密钥"):
             self.memory(content="api_key=test-value")
 
-    def test_history_ownership_filters_before_pagination_and_preserves_old_team_records(self):
+    def test_history_ownership_filters_before_pagination_and_hides_unowned_records(self):
         payload = case()
         old = self.store.save(payload, diagnose(payload))
         own = self.store.save(payload, diagnose(payload), owner=self.user["id"])
@@ -137,8 +137,9 @@ class PersonalTests(unittest.TestCase):
         self.assertEqual(self.store.sessions(personal=True, user_id=self.user["id"], limit=1)[0]["session_id"], own["session_id"])
         self.assertFalse(self.personal.owns("session", other["session_id"], self.user["id"]))
         self.store.save({**payload, "session_id": old["session_id"]}, diagnose(payload), owner=self.user["id"])
-        self.assertTrue(self.personal.owns("session", old["session_id"], bob["id"]))
-        self.assertEqual(len(self.store.sessions(personal=True)), 1)
+        self.assertFalse(self.personal.owns("session", old["session_id"], bob["id"]))
+        self.assertIsNotNone(self.store.history(old["session_id"]))
+        self.assertEqual(self.store.sessions(personal=True), [])
         self.store.delete_session(own["session_id"])
         with self.store.connect() as db:
             self.assertIsNone(db.execute("SELECT 1 FROM personal_resources WHERE resource_id=?", (own["session_id"],)).fetchone())
@@ -269,6 +270,56 @@ class PersonalHttpTests(unittest.TestCase):
         fields = BytesParser().parsebytes(fields + b"\r\n\r\n")
         data = json.loads(content) if "application/json" in fields.get("Content-Type", "") else content
         return int(status.split()[1]), fields, data
+
+    def test_guest_history_is_browser_scoped_and_never_merged_on_login(self):
+        status, headers, first = self.request("/api/diagnose", stages()[0])
+        self.assertEqual(status, 200)
+        self.assertIn("HttpOnly", headers["Set-Cookie"])
+        self.assertIn("SameSite=Strict", headers["Set-Cookie"])
+        guest = headers["Set-Cookie"].split(";")[0]
+        session = first["session_id"]
+        path = "/api/sessions/" + session
+        other = self.request("/")[1]["Set-Cookie"].split(";")[0]
+        self.assertNotEqual(guest, other)
+        self.assertEqual(self.request("/api/sessions", cookie=guest)[2][0]["session_id"], session)
+        self.assertEqual(self.request(path + "/report", cookie=guest)[0], 200)
+        self.assertEqual(self.request("/api/account", cookie=guest)[2], {"user": None})
+        for cookie in (None, other, self.cookie + "; " + guest, "labagent_guest=invalid"):
+            with self.subTest(browser=cookie is not None):
+                self.assertEqual(self.request("/api/sessions?limit=1", cookie=cookie)[2], [])
+                for suffix in ("", "/report", "/export"):
+                    self.assertEqual(self.request(path + suffix, cookie=cookie)[0], 404)
+                for endpoint in ("/api/export", "/api/diagnose", "/api/diagnose/stream"):
+                    self.assertEqual(self.request(endpoint, {"session_id": session}, cookie=cookie)[0], 404)
+                self.assertEqual(self.request(path, method="DELETE", cookie=cookie)[0], 404)
+        self.assertEqual(self.request("/api/diagnose", {**stages()[0], "session_id": session}, cookie=guest)[0], 200)
+        self.assertEqual(self.request(path, method="DELETE", cookie=guest)[0], 200)
+
+    def test_legacy_records_are_retained_but_not_public(self):
+        session = self.store.save(case(), diagnose(case()))["session_id"]
+        task = self.server.tasks.create({})
+        for cookie in (None, self.cookie):
+            self.assertEqual(self.request("/api/sessions", cookie=cookie)[2], [])
+            self.assertEqual(self.request("/api/sessions/" + session, cookie=cookie)[0], 404)
+            self.assertEqual(self.request("/api/tasks/" + task, cookie=cookie)[0], 404)
+        self.assertIsNotNone(self.store.history(session))
+
+    def test_guest_media_and_tasks_require_same_browser(self):
+        media = {"id": "c" * 32, "kind": "image", "status": "ready"}
+        with patch.object(self.server.recordings, "upload", return_value=media):
+            status, headers, _ = self.request("/api/recordings", {})
+        self.assertEqual(status, 202)
+        guest = headers["Set-Cookie"].split(";")[0]
+        with self.store.connect() as db:
+            owner = db.execute("SELECT owner_id FROM personal_resources WHERE resource_id=?", (media["id"],)).fetchone()[0]
+        self.assertNotIn(guest.split("=")[1], owner)
+        task = self.server.tasks.create({}, owner=owner)
+        with patch.object(self.server.recordings, "status", return_value=media):
+            for path in ("/api/recordings/" + media["id"], "/api/tasks/" + task):
+                self.assertEqual(self.request(path, cookie=guest)[0], 200)
+                self.assertEqual(self.request(path)[0], 404)
+                self.assertEqual(self.request(path, cookie=self.cookie)[0], 404)
+            self.assertEqual(self.request("/api/tasks/" + task + "/cancel", {})[0], 404)
 
     def test_cookie_login_logout_registration_and_expired_identity(self):
         status, headers, result = self.request("/api/account/login", {"username": "alice", "password": PASSWORD})

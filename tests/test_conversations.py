@@ -8,7 +8,8 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import HTTPCookieProcessor, Request, build_opener
+from test_engine import case
 
 from labagent.conversations import DEFAULT_QUESTIONS
 from labagent.server import create_server
@@ -115,6 +116,7 @@ class ConversationStoreTests(unittest.TestCase):
 
 class ConversationApiTests(unittest.TestCase):
     def setUp(self):
+        self.client = build_opener(HTTPCookieProcessor())
         self.temp = tempfile.TemporaryDirectory(dir=ROOT / "runtime/tests")
         self.addCleanup(self.temp.cleanup)
         self.server = create_server(0,Path(self.temp.name)/"sessions.sqlite3")
@@ -127,7 +129,7 @@ class ConversationApiTests(unittest.TestCase):
 
     def request(self,path,payload=None,*,method=None,headers=None):
         data = json.dumps(payload).encode() if payload is not None else None
-        with urlopen(Request(self.base+path,data=data,headers={"Content-Type":"application/json", **(headers or {})},method=method),timeout=15) as response:
+        with self.client.open(Request(self.base+path,data=data,headers={"Content-Type":"application/json", **(headers or {})},method=method),timeout=15) as response:
             return json.load(response)
 
     def test_delete_removes_all_turns_checkpoints_exports_and_only_target_room_link(self):
@@ -137,7 +139,7 @@ class ConversationApiTests(unittest.TestCase):
             first = self.request("/api/diagnose",stages()[0])
             session = first["session_id"]
             self.request("/api/diagnose",{**stages()[1],"session_id":session,"interaction":{"type":"ask","message":"继续检查"}})
-        other = store.save(stages()[0],saved_result(3))["session_id"]
+        other = self.request("/api/diagnose",case())["session_id"]
         rooms = Rooms(store)
         room = rooms.create("共享实验", "成员")
         room = rooms.update(room["id"], {"actor":"成员", "member_id":"member", "action":"materials",
@@ -172,10 +174,10 @@ class ConversationApiTests(unittest.TestCase):
         self.assertNotIn("session_id",prepared)
         with self.assertRaises(HTTPError) as error:
             self.request("/api/diagnose",{**stages()[0],"session_id":session})
-        self.assertEqual(error.exception.code,400)
+        self.assertEqual(error.exception.code,404)
 
     def test_delete_requires_team_access_and_same_origin(self):
-        session = Store(Path(self.temp.name)/"sessions.sqlite3").save(stages()[0],saved_result())["session_id"]
+        session = self.request("/api/diagnose",case())["session_id"]
         path = "/api/sessions/"+session
         self.server.team_password = "test-team-secret"
         with self.assertRaises(HTTPError) as error:
@@ -191,7 +193,7 @@ class ConversationApiTests(unittest.TestCase):
 
     def test_delete_while_work_in_flight_returns_conflict_without_changes(self):
         store = Store(Path(self.temp.name)/"sessions.sqlite3")
-        session = store.save(stages()[0],saved_result())["session_id"]
+        session = self.request("/api/diagnose",case())["session_id"]
         with self.server.workspace.gate.activity(), self.assertRaises(HTTPError) as error:
             self.request("/api/sessions/"+session,method="DELETE")
         self.assertEqual(error.exception.code,409)
@@ -200,7 +202,7 @@ class ConversationApiTests(unittest.TestCase):
 
     def test_missing_or_invalid_delete_does_not_touch_other_sessions(self):
         store = Store(Path(self.temp.name)/"sessions.sqlite3")
-        session = store.save(stages()[0],saved_result())["session_id"]
+        session = self.request("/api/diagnose",case())["session_id"]
         for target in ("f"*32,"bad-id",session+"/report"):
             with self.subTest(target=target), self.assertRaises(HTTPError) as error:
                 self.request("/api/sessions/"+target,method="DELETE")
