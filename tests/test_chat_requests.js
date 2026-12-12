@@ -156,7 +156,12 @@ async function main(){
     assert.equal(p.$("processing-events").children.length,1,"update each tool in place");
     assert.equal(p.$("processing-events").children[0].dataset.status,"failed");
     const previous=p.context.activeRequest;
+    p.run('finishRequest("success","done")');
+    assert.equal(p.$("processing-progress").parent,p.$("analysis-details-body"));
+    assert.equal(p.$("processing-progress").hidden,false);
     p.run('beginRequest("ask","new request")');
+    assert.equal(p.$("processing-progress").parent,p.$("task-status-bar"));
+    assert.equal(p.$("analysis-overview").hidden,true,"a fresh request has no previous stage to show");
     p.context.oldRequest=previous;
     p.run('receiveProgress({type:"progress",turn_id:"turn-a",sequence:3,message:"late event"},oldRequest)');
     assert.equal(p.$("processing-events").children.length,0,"ignore events captured by the old request");

@@ -92,10 +92,13 @@
           <div class="result-toolbar-meta">
             <span id="conversation-count" class="sr-only"></span>
             <div id="session-overview" class="session-overview" hidden></div>
-            <button id="save-report" class="report-button" type="button" hidden>保存实验报告</button>
+            <button id="save-report" class="report-button" type="button" hidden>
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+              <span id="report-label">保存实验报告</span>
+            </button>
           </div>
         </div>
-        <div class="task-status-bar">
+        <div id="task-status-bar" class="task-status-bar">
           <div class="task-status-row">
             <div id="request-status" class="request-status" role="status" aria-live="polite" hidden><span class="status-indicator" aria-hidden="true"></span><span id="request-status-text"></span><span id="request-elapsed"></span></div>
             <button id="stop-request" type="button" class="stop-button" hidden>停止</button>
@@ -122,19 +125,12 @@
         </section>
         </div>
         <div id="diagnosis-panel" role="tabpanel" aria-labelledby="diagnosis-tab">
-        <section id="learning-panel" class="learning-panel" aria-label="实验逐步引导" hidden>
-          <div class="learning-controls"><label for="learning-level">本轮帮助程度</label><select id="learning-level"><option value="1">先给我一个提示</option><option value="2">这一步再具体一点</option><option id="learning-solution-option" value="3" disabled>当前步骤解答（需授权）</option></select></div>
-          <p id="learning-note" class="section-note" role="status" hidden></p>
-          <div class="learning-actions"><button id="learning-smaller" type="button" class="secondary-button">我还不会</button><button id="learning-more" type="button" class="secondary-button">再具体一点</button><button id="learning-check" type="button" class="secondary-button">核对这一步</button></div>
-          <details id="learning-unlock" hidden><summary>老师已允许查看解答</summary><form id="learning-unlock-form"><label for="learning-code">解答授权码</label><input id="learning-code" type="password" autocomplete="off" maxlength="128" required><button id="learning-unlock-button" type="submit" class="secondary-button">验证权限</button></form></details>
-        </section>
-        <section id="learning-current" class="learning-current" hidden aria-label="当前实验步骤"><h3 id="learning-current-title"></h3><p id="learning-current-observation"></p><p id="learning-current-question"></p></section>
         <div id="empty-result" class="empty-result"><span class="empty-symbol" aria-hidden="true">⌁</span><h3>准备好材料，就可以开始。</h3><p>这里会显示问题原因、材料依据和下一步操作。</p><div class="flow"><span>提供材料</span><b>→</b><span>分析问题</span><b>→</b><span>补充验证</span></div></div>
         <div id="analysis-result" hidden>
-          <div class="analysis-overview">
+          <div class="analysis-overview" id="analysis-overview" hidden>
           <ol id="diagnosis-progress" class="diagnosis-progress" aria-label="排查进度"><li>材料</li><li>分析</li><li>修改</li><li>复测</li></ol>
           <details id="analysis-details" class="analysis-details"><summary>实验详情</summary>
-          <div class="analysis-details-body">
+          <div class="analysis-details-body" id="analysis-details-body">
             <div class="analysis-summary"><span id="result-state" class="eyebrow">本次分析</span><p id="analysis-summary"></p><p id="memory-used" class="section-note" hidden></p></div>
             <div id="resolution-status" class="verification-checks" hidden></div>
             <section id="goals-section" class="goals-section" hidden aria-label="实验目标核对"><h3 class="subheading">实验目标核对</h3><p id="goals-summary" class="section-note"></p><div id="goal-checks"></div></section>
@@ -148,6 +144,27 @@
           </details>
           </div>
           <section id="dialogue-section" class="dialogue-section"><div class="dialogue-heading sr-only"><h3>对话记录</h3></div><div id="conversation" class="conversation" aria-live="polite" aria-label="完整对话记录"></div></section>
+          <section id="learning-current" class="learning-current" hidden aria-label="当前实验步骤"><h3 id="learning-current-title"></h3><p id="learning-current-observation"></p><p id="learning-current-question"></p></section>
+          <section id="learning-panel" class="learning-panel" aria-label="实验逐步引导" hidden>
+            <div class="learning-actions">
+              <button id="learning-smaller" type="button">我还不会</button>
+              <button id="learning-more" type="button">再具体一点</button>
+              <button id="learning-check" type="button">核对这一步</button>
+            </div>
+            <details id="learning-options">
+              <summary>更多引导</summary>
+              <div class="learning-controls" id="learning-controls">
+                <label for="learning-level">提示级别</label>
+                <select id="learning-level">
+                  <option value="1">先给我一个提示</option>
+                  <option value="2">这一步再具体一点</option>
+                  <option id="learning-solution-option" value="3" disabled>当前步骤解答（需授权）</option>
+                </select>
+              </div>
+              <details id="learning-unlock" hidden><summary>老师已允许查看解答</summary><form id="learning-unlock-form"><label for="learning-code">解答授权码</label><input id="learning-code" type="password" autocomplete="off" maxlength="128" required><button id="learning-unlock-button" type="submit" class="secondary-button">验证权限</button></form></details>
+              <p id="learning-note" class="section-note" role="status" hidden></p>
+            </details>
+          </section>
         </div>
         </div>
       </section>
@@ -157,7 +174,7 @@
         <div id="chat-shortcuts" class="chat-shortcuts" hidden>
           <div class="chat-shortcuts-main">
             <button id="verify-latest" type="button" class="secondary-button shortcut-verify" data-intent="verify">核对新结果 →</button>
-            <div class="interaction-actions"><button type="button" data-intent="ask">解释原因</button><button type="button" data-intent="repair">修改步骤</button></div>
+            <div class="interaction-actions" id="interaction-actions"><button type="button" data-intent="ask">解释原因</button><button type="button" data-intent="repair">修改步骤</button></div>
           </div>
           <span id="shortcut-hint" hidden></span>
         </div>
