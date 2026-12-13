@@ -5,11 +5,80 @@
 | 你要做什么 | 从这里开始 |
 | --- | --- |
 | 给队友装一台实验机 | [一、安装与验收](#一安装与验收) |
-| R1 启动失败，提示错误代码 40 | [二、按现象排查](#二按现象排查) |
+| R1 启动失败，提示错误代码 40 | [设备启动失败速查](#设备启动失败速查) |
 | 查这次动过哪些设置 | [三、变更记录](#三变更记录) |
 | 卸载并恢复日常 Windows 环境 | [四、卸载与恢复](#四卸载与恢复) |
 
-**先判断是否要装。** 做 LabAgent 的材料排障、拓扑展示和已采集日志回放时，可以直接用 [R1 回显](https://github.com/Red-hj/labagent/blob/main/docs/demo/competition/evidence/ensp-single-area-live/R1.txt) 和 [R2 回显](https://github.com/Red-hj/labagent/blob/main/docs/demo/competition/evidence/ensp-single-area-live/R2.txt)。需要现场改配置、监测设备或采新回显时，再准备一台能启动 AR 的实验机。
+## 设备启动失败速查
+
+**先做一次单机测试。** 保存工程，停止已启动的设备。新建空白拓扑，只放一台 AR1220，右键启动，记下报错时间。双击设备打开控制台，等启动信息结束，按回车，输入 `display version`。能看到 VRP 版本就说明这台路由器已经启动。测试结束后将它停止。
+
+| 单机测试结果 | 下一步 |
+| --- | --- |
+| 能看到 VRP 版本，原工程却启动失败 | 复制整个原工程目录（包括设备配置），用副本先只启动 R1，再逐台启动其他设备。若加到某台才出错，记录设备名、可用内存和当时的日志。可再用课程原始样例对照，保留原工程。 |
+| 空白拓扑也弹出“启动设备失败，错误代码 40” | 继续下面的第 1 步。这个代码本身无法区分模板、驱动和虚拟化问题。 |
+| 没有报错，控制台一直显示 `#####` | 先确认对应虚拟机是否仍在运行，再按[控制台与网络排查](#二按现象排查)检查端口和 Host-Only 网卡。 |
+| 能进 VRP，只是 Ping 不通或 LabAgent 读不到 | 跳到[实验验收](#一安装与验收)。先在 eNSP 控制台核对接口和路由，再核对连接器使用的工程和端口。 |
+
+### 1. 确认 VirtualBox 和 AR 模板
+
+1. 打开 Oracle VM VirtualBox 管理器。若管理器本身打不开，先记录弹窗中的具体错误，核对课程配套版本与驱动，再通过可信安装包修复。保留已有虚拟机，暂缓重装 eNSP。
+2. 在列表中查找 `AR_Base`。**只有缺少模板时**，在 eNSP 里打开“菜单 → 工具 → 注册”，勾选 AR 并注册。若注册失败，查看 eNSP 安装目录下的 `vboxserver\log\install.log`。若标为“不可访问”，先看详情中缺失的文件和路径，保留虚拟磁盘及快照。
+3. 回到 eNSP 再启动空白拓扑中的单台 AR。不要在 VirtualBox 中手动启动或删除基础模板。若仍失败，查本次启动的日志。
+
+### 2. 找到报错时刻的第一条具体错误
+
+在 VirtualBox 管理器中选中本次失败的设备实例，打开“显示日志”，查看 `VBox.log`。如果没有对应实例或日志时间对不上，在资源管理器地址栏输入 `%USERPROFILE%\.VirtualBox`，查看 `VBoxSVC.log`。只参考本次失败附近的记录。找不到对应日志时保留注册结果与弹窗截图。
+
+| 日志或现场线索 | 怎么处理 |
+| --- | --- |
+| 提示文件不存在、镜像找不到或模板不可访问 | 对照报错路径检查文件是否存在。缺少课程镜像时向老师获取原版，按课程说明修复注册，再测单台 AR。 |
+| 明确提示驱动加载失败、签名问题或驱动被阻止 | 在 Windows 安全中心查看不兼容驱动名称，核对是否属于 VirtualBox。优先使用课程认可且兼容的版本，或换实验机。不要删除系统驱动文件。 |
+| 出现 `VT-x is not available`、`AMD-V is not available` 或类似硬件虚拟化错误 | 看第 3 步，区分固件未启用虚拟化与 Windows 正在使用虚拟化。 |
+| 报内存不足或资源分配失败 | 保存工作，关闭暂时不用的虚拟机和应用，再测单台。单台正常后逐台启动，确认是哪一步耗尽资源。 |
+| 只有 `E_FAIL` 或错误 40 | 再看该行前后的具体错误。暂时不要改引导项、关闭防护或卸载抓包工具。 |
+
+### 3. 只读核对虚拟化状态
+
+打开“任务管理器 → 性能 → CPU”，记录“虚拟化”是否启用。再把以下代码粘贴到 Windows PowerShell。它只读取状态，无需下载脚本。查询失败时可用 `Win + R` 打开 `msinfo32`，查看系统摘要中的虚拟机监控程序和基于虚拟化的安全性。
+
+```powershell
+try {
+    $computer = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+    $computer | Select-Object HypervisorPresent | Format-List
+} catch {
+    Write-Output 'HypervisorPresent 未核实'
+}
+try {
+    $guard = Get-CimInstance -Namespace 'root\Microsoft\Windows\DeviceGuard' -ClassName Win32_DeviceGuard -ErrorAction Stop
+    $guard | Select-Object VirtualizationBasedSecurityStatus, SecurityServicesRunning | Format-List
+} catch {
+    Write-Output 'VBS 与内存完整性状态未核实'
+}
+```
+
+- **CPU 虚拟化显示禁用。** 在实体电脑上按厂商说明检查 UEFI 中的 Intel VT-x 或 AMD SVM 设置。学校管理的电脑请联系管理员。保持安全启动开启。
+- **CPU 虚拟化已启用，`HypervisorPresent=True`。** 如果日志同时指向硬件虚拟化不可用，旧版 VirtualBox 可能与当前 Windows 虚拟化环境冲突。`VirtualizationBasedSecurityStatus=2` 表示 VBS 正在运行，`SecurityServicesRunning` 包含 `2` 表示内存完整性正在运行。这些值单独出现都不能证明故障原因。
+- **确认存在兼容冲突。** 日常使用 WSL 2 或 Docker 的同学，优先换课程实验机运行 eNSP。若必须使用专用 Windows 实验机，请管理员先核对[安装前留底](#1-安装前留底)，再参照[微软兼容性说明](https://learn.microsoft.com/en-us/troubleshoot/windows-client/application-management/virtualization-apps-not-work-with-hyper-v)评估调整。每次只调整一项，重启后重新读取状态并做单机测试。无效就恢复该项。不要照搬他人的启动项编号或注册表值。
+- **`HypervisorPresent=False` 或查询失败。** 回到本次日志核对具体错误。前者没有检测到运行中的监控程序，后者是状态未知。两种情况都不应继续盲改系统设置。
+
+### 4. 复测和反馈
+
+修复后先确认单台设备能返回 VRP 版本，再启动 `2-1Single-Area OSPF` 的 R1、R2、R3。等邻接建立后，在 R1 运行 `display ospf peer` 和 `ping -c 5 10.0.2.2`。本项目样例中 R2 邻居应为 Full，Ping 应为 5 发 5 收。其他拓扑按其自身实验目标验收。
+
+**仍然失败时，把下面几项发到队内。** 日志只截取首条具体错误附近几行，遮住用户名、路径中的个人信息和设备标识。不要上传整份系统报告、引导备份或恢复密钥。
+
+```text
+Windows 版本（winver） / eNSP 版本 / VirtualBox 版本：
+设备型号、报错时间、错误码：
+空白单台 AR 能否进入 VRP / 原工程在哪台失败：
+VirtualBox 能否打开 / AR_Base 是否可用：
+CPU 虚拟化 / HypervisorPresent / VBS 状态 / SecurityServicesRunning：
+首条具体报错（脱敏）：
+做过哪一步，复测结果如何：
+```
+
+只需继续做 LabAgent 材料分析时，可先下载 [R1 回显](demo/competition/evidence/ensp-single-area-live/R1.txt) 和 [R2 回显](demo/competition/evidence/ensp-single-area-live/R2.txt) 上传回放。现场改配置、实时监测和采集新回显仍需可运行的实验机。
 
 ## 一、安装与验收
 
@@ -82,7 +151,7 @@ wsl.exe --list --verbose
 
 ## 三、变更记录
 
-“已执行”来自当时的命令记录和启动输出。“复核”来自 12 月 12 日文件与注册表检查。**本次复核没有管理员权限读取当前 BCD 或 CIM 运行状态，卸载当天请复查。**
+“已执行”来自当时的命令记录和启动输出。“复核”来自 12 月 12 日文件与注册表检查。**12 月 12 日留档时未能以管理员权限读取当时的 BCD 或 CIM 运行状态。操作前请先在自己的电脑复查。**
 
 | 对象 | 已执行或复核到的状态 | 恢复时注意 |
 | --- | --- | --- |
@@ -139,6 +208,7 @@ bcdedit.exe /enum osloader /v
 
 ## 参考与核对入口
 
+- Oracle 文档 · [VirtualBox 虚拟机日志与排查](https://docs.oracle.com/en/virtualization/virtualbox/7.1/user/Troubleshooting.html)（仅参考日志说明，课程旧版本的菜单可能不同）
 - 微软文档 · [虚拟化软件与 Hyper-V 的兼容问题](https://learn.microsoft.com/en-us/troubleshoot/windows-client/application-management/virtualization-apps-not-work-with-hyper-v) · [内存完整性与 Win32_DeviceGuard 状态](https://learn.microsoft.com/en-us/windows/security/hardware-security/enable-virtualization-based-protection-of-code-integrity)
 - 微软文档 · [BCDEdit 与备份](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/bcdedit) · [一次性启动顺序](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/bcdedit--bootsequence) · [查找 BitLocker 恢复密钥](https://support.microsoft.com/en-us/windows/security/encryption/find-your-bitlocker-recovery-key) · [WSL 排障](https://learn.microsoft.com/en-us/windows/wsl/troubleshooting)
 - 抓包驱动 · [Npcap 安装与卸载说明](https://npcap.com/guide/npcap-users-guide.html) · [WinPcap 维护状态](https://www.winpcap.org/)
