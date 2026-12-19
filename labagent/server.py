@@ -379,7 +379,7 @@ class Handler(BaseHTTPRequestHandler):
         code = query.get("code", [PRACTICE])[0]
         if path == "/api/classroom/student":
             record = classroom.student(user["id"], code)
-            return self.reply({**record, **self.server.lab_bridge.watch_state(user["id"], code),
+            return self.reply({**record, **self.server.lab_bridge.watch_state(user["id"], code, record["last_sample_at"]),
                 "teacher": classroom.is_teacher(user)})
         if path == "/api/classroom/assignments":
             return self.reply({"assignments": classroom.assignments(user)})
@@ -389,7 +389,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/classroom/monitor":
             result = classroom.monitor(user, code, query.get("student", [None])[0])
             for student in result["students"]:
-                student.update(self.server.lab_bridge.watch_state(student["id"], code))
+                student.update(self.server.lab_bridge.watch_state(student["id"], code, student["last_sample_at"]))
             return self.reply(result)
         return self.reply({"error": "未找到课堂接口"}, 404)
 

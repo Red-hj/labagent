@@ -520,6 +520,46 @@ class ClassroomTests(unittest.TestCase):
             teacher("/api/classroom/review", {"code": code, "student": student_user["id"], "score": 95, "feedback": "邻居和路由已验证"})
             self.assertEqual(student("/api/classroom/student?code=" + code)["teacher_score"], 95)
 
+            # Keep the same account, task and connector. Disconnect after a successful
+            # round, then reconnect to devices that have changed in the meantime.
+            self.assertTrue(sample()["sample_current"])
+            now = site.lab_bridge.clock()
+            site.lab_bridge.clock = lambda: now
+            now += 35
+
+            def check_progress(current, passed):
+                records = [student("/api/classroom/student?code=" + code)]
+                for suffix in ("", "&student=" + student_user["id"]):
+                    records.append(teacher("/api/classroom/monitor?code=" + code + suffix)["students"][0])
+                for rec in records:
+                    self.assertEqual(rec["sample_current"], current)
+                    self.assertEqual(rec["grade"]["passed"], passed)
+                    self.assertEqual(rec["teacher_score"], 95)
+                    self.assertEqual(rec["last_sample_at"], records[0]["last_sample_at"])
+                return records[0]
+
+            offline = check_progress(False, 4)
+            self.assertEqual(offline["connection"], "offline")
+            old_id = watch["id"]
+            watch = website.post("/api/lab/agent/poll", {"watch": old_id, "sampling": True})["watch"]
+            self.assertNotEqual(watch["id"], old_id)
+            self.assertFalse(website.post("/api/lab/agent/watch", {"id": old_id, "outputs": outputs})["received"])
+            waiting = check_progress(False, 4)
+            self.assertEqual(waiting["connection"], "online")
+            self.assertEqual(waiting["last_read_at"], offline["last_read_at"])
+            self.assertEqual(waiting["timeline"], offline["timeline"])
+            for device, values in console_outputs(1, "Static", 5).items():
+                consoles[device].outputs = values
+            sample()
+            self.assertEqual(check_progress(True, 2)["timeline"][-1]["passed"], 2)
+            for device, values in console_outputs(0, "OSPF", 5).items():
+                consoles[device].outputs = values
+            sample()
+            check_progress(True, 4)
+            student("/api/classroom/watch", {"code": code, "enabled": False})
+            check_progress(False, 4)
+            student("/api/classroom/watch", {"code": code, "enabled": True})
+            check_progress(False, 4)
             student("/api/classroom/watch", {"code": code, "enabled": False})
             self.assertFalse(website.post("/api/lab/agent/watch", {"id": watch["id"], "outputs": []})["received"])
             self.assertFalse(teacher("/api/classroom/monitor?code=" + code)["students"][0]["active"])
