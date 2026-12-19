@@ -15,6 +15,8 @@ import time
 from .mcp_client import MCPError
 from .observation_text import LOCAL_FILE_TOOL
 
+OFFLINE_SECONDS = 35
+
 
 class WorkstationTools:
     def __init__(self, tools, collect):
@@ -167,7 +169,7 @@ class LabBridge:
                 raise MCPError("本次授权只允许读取所选目录的实验材料")
             self._replace(owner, "课堂实验电脑", token=secret, approval=request_id,
                           expires=self.clock() + 8 * 3600, last_seen=self.clock(), tools=catalog,
-                          watch_devices=watch_devices, watch=watch)
+                          watch_devices=watch_devices, watch=watch, watch_progress_at=self.clock())
             self.approvals.pop(owner)
             return {"token": secret, "expires_in": 8 * 3600}
 
@@ -185,7 +187,7 @@ class LabBridge:
             for bridge_id, bridge in self.connections.items():
                 if bridge["owner"] == owner:
                     return {"id": bridge_id, "name": bridge["name"],
-                        "state": "waiting" if bridge["code"] else "online" if self.clock() - bridge["last_seen"] < 35 else "offline",
+                        "state": "waiting" if bridge["code"] else "offline" if self._offline(bridge) else "online",
                         "devices": sorted(set((bridge.get("watch_devices") or {}).values())),
                         "tools": copy.deepcopy(bridge["tools"])}
             return None
@@ -233,15 +235,36 @@ class LabBridge:
                 raise MCPError("这台实验电脑未连接到当前账号")
             self._drop(bridge_id)
 
-    def _poll(self, token, wait, watch_id=None):
+    def _offline(self, bridge):
+        return self.clock() - bridge["last_seen"] >= OFFLINE_SECONDS
+
+    def _watch_expired(self, bridge):
+        # Polls may work while uploads fail. Only a partial batch or an accepted
+        # upload advances collection, independent of the connection heartbeat.
+        return self.clock() - min(bridge["last_seen"], bridge["watch_progress_at"]) >= OFFLINE_SECONDS
+
+    def _heartbeat(self, bridge):
+        # WatchCollector drops partial and unsent batches when the plan ID changes.
+        # Replace the object too, so an in-flight grader cannot publish the old plan.
+        now = self.clock()
+        if bridge.get("watch") and self._watch_expired(bridge):
+            bridge["watch"] = {**bridge["watch"], "id": secrets.token_hex(16)}
+            bridge.pop("watch_sample_at", None)
+            bridge["watch_progress_at"] = now
+            self.condition.notify_all()
+        bridge["last_seen"] = now
+
+    def _poll(self, token, wait, watch_id=None, *, sampling=False):
         with self.condition:
             bridge = self._agent(token)
-            bridge["last_seen"] = self.clock()
+            self._heartbeat(bridge)
+            if sampling and bridge.get("watch") and bridge["watch"]["id"] == watch_id:
+                bridge["watch_progress_at"] = self.clock()
             self.condition.wait_for(lambda: any(not j["claimed"] for j in bridge["jobs"].values())
                 or bridge not in self.connections.values()
                 or (bridge.get("watch") or {}).get("id") != watch_id, timeout=wait)
             self._agent(token)  # Recheck disconnect/expiry while the poll was waiting.
-            bridge["last_seen"] = self.clock()
+            self._heartbeat(bridge)
             for job_id, job in bridge["jobs"].items():
                 if not job["claimed"]:
                     job["claimed"] = True
@@ -252,7 +275,7 @@ class LabBridge:
         return self._poll(token, wait)[0]
 
     def poll_with_watch(self, token, watch_id, sampling=False):
-        job, watch = self._poll(token, 0 if sampling is True else 8, watch_id)
+        job, watch = self._poll(token, 0 if sampling is True else 8, watch_id, sampling=sampling is True)
         return {"job": job, "watch": watch}
 
     def set_watch(self, owner, scope, build_plan=None, *, on_change=None):
@@ -280,16 +303,22 @@ class LabBridge:
                 return
             if on_change:
                 on_change()
+            bridge.pop("watch_sample_at", None)
+            bridge["watch_progress_at"] = self.clock()
             bridge["watch"] = {"id": secrets.token_hex(16), "scope": scope, "checks": checks}
             self.condition.notify_all()
 
-    def watch_state(self, owner, scope):
+    def watch_state(self, owner, scope, last_sample_at=None):
         with self.condition:
             status = self.status(owner)
             if not status:
-                return {"connection": "offline", "active": False, "last_seen_seconds": None}
+                return {"connection": "offline", "active": False, "last_seen_seconds": None, "sample_current": False}
             bridge = self.connections[status["id"]]
-            return {"connection": status["state"], "active": (bridge.get("watch") or {}).get("scope") == scope,
+            active = (bridge.get("watch") or {}).get("scope") == scope
+            # The classroom row may have been read just before a concurrent upload.
+            current = (active and not self._watch_expired(bridge) and last_sample_at is not None
+                       and last_sample_at == bridge.get("watch_sample_at"))
+            return {"connection": status["state"], "active": active, "sample_current": current,
                     "watch_available": bool(bridge.get("watch_devices")),
                     "last_seen_seconds": int(self.clock() - bridge["last_seen"]) if bridge["token"] else None}
 
@@ -317,7 +346,7 @@ class LabBridge:
             with self.condition:
                 bridge = self._agent(token)
                 watch = bridge.get("watch")
-                if not watch or watch["id"] != watch_id:
+                if not watch or watch["id"] != watch_id or self._watch_expired(bridge):
                     return False
                 checks = watch["checks"]
             if not isinstance(outputs, list) or len(outputs) != len(checks) or any(
@@ -328,10 +357,11 @@ class LabBridge:
             snapshot = prepare(bridge["owner"], watch["scope"], checks, captures)
             with self.condition:
                 self._agent(token)
-                if bridge.get("watch") is not watch:
+                if bridge.get("watch") is not watch or self._watch_expired(bridge):
                     return False
                 publish(bridge["owner"], watch["scope"], snapshot)
-                bridge["last_seen"] = self.clock()
+                bridge["watch_sample_at"] = snapshot.get("updated_at") if isinstance(snapshot, dict) else None
+                bridge["last_seen"] = bridge["watch_progress_at"] = self.clock()
                 return True
 
     def finish(self, token, job_id, result=None, error=None):
@@ -351,7 +381,7 @@ class LabBridge:
                 if job["tool"] == LOCAL_FILE_TOOL and result["command"] != job["arguments"].get("file"):
                     raise MCPError("返回文件与本次读取请求不符")
                 job["result"] = {k: result[k] for k in ("device", "command", "text")}
-            bridge["last_seen"] = self.clock()
+            self._heartbeat(bridge)
             job["event"].set()
 
     def collect(self, owner, bridge_id, tool, arguments, *, timeout=30):
@@ -362,7 +392,7 @@ class LabBridge:
             bridge = self.connections.get(bridge_id)
             if not bridge or bridge["owner"] != owner:
                 raise MCPError("这台实验电脑未连接到当前账号")
-            if not bridge["token"] or self.clock() - bridge["last_seen"] >= 35:
+            if not bridge["token"] or self._offline(bridge):
                 raise MCPError("实验电脑未连接，请先启动本地连接程序")
             fn = next((t["function"] for t in bridge["tools"] if t["function"]["name"] == tool), None)
             choices = fn["parameters"]["properties"] if fn else None

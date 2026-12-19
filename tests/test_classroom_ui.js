@@ -58,10 +58,12 @@ function page(pathname, request, { search = "", hash = "", clipboard } = {}) {
     },
   });
   vm.runInContext(script, context);
+  const files = new Map();
+  context.download = (name, data) => files.set(name, data);
   const trigger = (element, name, target = node(element)) =>
     node(element).events[name]({ target, currentTarget: node(element), preventDefault() {} });
   const refresh = pathname === "/teacher" ? "refreshMonitor()" : "refreshStudent()";
-  return { node, trigger, refresh: () => vm.runInContext(refresh, context) };
+  return { node, trigger, files, refresh: () => vm.runInContext(refresh, context) };
 }
 
 function assignment(device) {
@@ -232,7 +234,7 @@ async function teacherSwitch() {
   const openStudent = () => ui.node("roster").children[0].children[0].children[0];
   const click = (button) => button.events.click({ preventDefault() {} });
   const detailRequest = click(openStudent());
-  const refresh = ui.refresh();
+  const refresh = ui.trigger("export-csv", "click");
   const change = ui.trigger("assignment-select", "change", { value: "SECOND" });
   assert.equal(ui.node("export-csv").disabled, true);
   assert.equal(ui.node("student-detail").hidden, true);
@@ -248,10 +250,92 @@ async function teacherSwitch() {
   staleRoster.resolve(result("已过期名单"));
   staleDetail.resolve(result("已过期详情"));
   await Promise.all([detailRequest, refresh]);
+  assert.equal(ui.files.size, 0);
   assert.equal(openStudent().textContent, "第二组学生");
   assert.equal(ui.node("roster").children[0].children[1].children[0].textContent, "监测暂时中断");
   assert.match(ui.node("detail-heading").textContent, /^后台刷新/);
   assert.equal(ui.node("export-csv").disabled, false);
+}
+
+async function reconnectExports() {
+  const at = "2026-12-19T10:00:00+00:00";
+  const task = assignment("R1");
+  const sample = {
+    id: "owner", name: "学生", levels: {}, active: true, connection: "online", sample_current: true,
+    grade: { passed: 1, total: 1, result: 60, process: 30, score: 90 }, teacher_score: 0, feedback: '复核,"保留"',
+    last_sample_at: at, last_read_at: at, snapshot: { updated_at: at, devices: { R1: true },
+      captures: [{ device: "R1", command: "display ospf peer", lines: ["Full"] }],
+      checks: [{ ...task.goals[0], status: "passed", evidence: [], detail: "Full" }] },
+  };
+  let unavailable = false;
+  const request = (url) => {
+    if (unavailable) throw new Error("无法刷新");
+    if (url.pathname.endsWith("/assignments")) return { assignments: [{ code: "CLASS12345", title: task.title }] };
+    if (url.pathname.endsWith("/student")) return { ...sample, assignment: task };
+    return { assignment: task, students: [{ ...sample }] };
+  };
+  const teacher = page("/teacher", request);
+  const student = page("/live-lab", request, { search: "?code=CLASS12345" });
+  await flush();
+  await teacher.node("roster").children[0].children[0].children[0].events.click({ preventDefault() {} });
+  const completed = () => teacher.node("class-kpis").children[2].children[1].textContent;
+  const csv = () => teacher.files.get("classroom-CLASS12345.csv");
+  assert.equal(completed(), 1);
+  assert.equal(student.node("step-title").textContent, "实验目标全部达成");
+
+  // The connector drops between browser polls. A click must refresh before saving.
+  sample.connection = "offline";
+  sample.sample_current = false;
+  await teacher.trigger("export-csv", "click");
+  await teacher.trigger("detail-report", "click");
+  await student.trigger("student-report", "click");
+  assert.equal(completed(), 0);
+  assert.match(csv(), /"90","0","0","复核,""保留""","监测暂时中断 · 仅供历史核对"/);
+  assert.ok(csv().endsWith(`"${at}","${at}"`));
+  for (const ui of [teacher, student]) {
+    const report = ui.files.get("lab-report.md");
+    assert.match(report, /任务码 CLASS12345/);
+    assert.match(report, /监测暂时中断.*历史/);
+    assert.match(report, /上次目标完成度 1\/1/);
+    assert.match(report, /最终分数 0/);
+  }
+  assert.match(student.node("progress-count").textContent, /上次 1\/1/);
+  assert.equal(student.node("step-title").textContent, "等待重新验收");
+  sample.connection = "online";
+  await teacher.trigger("export-csv", "click");
+  await student.refresh();
+  assert.match(csv(), /等待本轮采集/);
+  assert.equal(completed(), 0);
+  assert.equal(student.node("capture-time").textContent, "等待读取本轮设备");
+
+  // Unchanged observations intentionally keep the original snapshot timestamp.
+  sample.sample_current = true;
+  sample.last_read_at = sample.last_sample_at = "2026-12-19T10:01:00+00:00";
+  sample.teacher_score = null;
+  await teacher.trigger("export-csv", "click");
+  await student.refresh();
+  assert.match(csv(), /"90","","90"/);
+  assert.match(csv(), /"已采集"/);
+  assert.equal(completed(), 1);
+  assert.equal(student.node("step-title").textContent, "实验目标全部达成");
+  teacher.files.clear();
+  student.files.clear();
+  unavailable = true;
+  await teacher.trigger("export-csv", "click");
+  await teacher.trigger("detail-report", "click");
+  await student.trigger("student-report", "click");
+  assert.equal(student.files.size, 0);
+  assert.match(student.node("progress-count").textContent, /待复测/);
+  assert.equal(teacher.node("class-kpis").hidden, true);
+  assert.equal(teacher.node("student-detail").hidden, true);
+  assert.equal(teacher.files.size, 0);
+  assert.equal(teacher.node("notice").textContent, "无法刷新");
+  unavailable = false;
+  await teacher.refresh();
+  await student.refresh();
+  assert.equal(teacher.node("class-kpis").hidden, false);
+  assert.equal(teacher.node("student-detail").hidden, false);
+  assert.equal(student.node("step-title").textContent, "实验目标全部达成");
 }
 
 (async () => {
@@ -259,5 +343,6 @@ async function teacherSwitch() {
   await approveMonitoring();
   await studentSwitch();
   await teacherSwitch();
-  console.log("Classroom UI passed: pairing, assignment changes, draft isolation, late responses and current roster exports");
+  await reconnectExports();
+  console.log("Classroom UI passed: pairing, assignment changes, drafts, late responses, reconnect and exports");
 })().catch((error) => { console.error(error); process.exitCode = 1; });
