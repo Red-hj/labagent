@@ -1,17 +1,14 @@
 # LabAgent 前端改版交接
 
-核对日期 2026-12-05（北京时间）
+2026-12-19 更新开发基线。原页面走查记录保留，当前分工见[初赛验收表](后续开发.md#12-月-21-日重交验收)。
 
 这份说明给接手改版的前端同学。LabAgent 的学生主流程是 **上传实验材料 → 诊断并查看依据 → 补交修改后的设备输出 → 在原对话复测 → 保存报告**。课堂版还有一条流程 **老师发布任务 → 学生输入任务码 → 实验电脑采集 → 教师查看证据与评分**。改版时优先让这两条流程在桌面和手机上都能顺畅完成。
 
 ## 1. 从哪里开工
 
-| 改动范围 | 建议基线 |
-| --- | --- |
-| 首页排障、对话、资料库、拓扑和协作 | 从团队最新的 `main` 切个人分支。本次核对的主线提交为 `8e606f0`。 |
-| 实时实验、教师看板，或首页到课堂的完整动线 | 从 [PR #120](https://github.com/Red-hj/labagent/pull/120) 的 `feat/live-classroom` 建前端个人分支。维护者工作站的课堂工作树位于 `runtime/prelim-candidate`。 |
+[课堂功能 #120](https://github.com/Red-hj/labagent/pull/120) 已合并。首页、实时实验和教师看板都从最新 `main` 创建个人分支。多个工作目录并存时，先用 `git status -sb` 和 `git worktree list` 核对当前分支及未提交改动。保留已有工作，避免从旧候选分支继续开发。
 
-外地或远程协作者可以从 Git 仓库获取已推送的基线。现有工作站上打开项目外层目录时，先用 `git status -sb` 看自己在哪个工作树。课堂版入口与线上部署取决于发布版本。公共页面或 API 若要一起改，开工前在团队沟通里写明入口、交互和影响范围。协作改动走个人分支和 PR。见 [项目仓库](https://github.com/Red-hj/labagent)、[课堂草稿 PR #120](https://github.com/Red-hj/labagent/pull/120) 和仓库中的 `AGENTS.md`。
+公共页面或 API 改动先向队友说明入口、交互和影响范围，再按 [AGENTS.md](../AGENTS.md) 走 PR。线上入口和运行版本单独核对。
 
 ## 2. 本地怎么跑
 
@@ -74,4 +71,4 @@ node tests/test_chat_requests.js
 node tests/test_task_control.js
 ```
 
-若交接分支已包含 `tests/test_classroom_ui.js`，课堂相关改动再运行 `node tests/test_classroom_ui.js`。PR 说明写清改了哪些入口、用哪个案例验证，并附桌面和窄屏截图。涉及接口字段变化时同时指出兼容影响。
+课堂相关改动再运行 `node tests/test_classroom_ui.js`。PR 说明写清改了哪些入口、用哪个案例验证，并附桌面和窄屏截图。涉及接口字段变化时同时指出兼容影响。
