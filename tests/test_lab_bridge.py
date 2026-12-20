@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 from threading import Event
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 from labagent.classroom import CONFIG, DEFAULT
@@ -16,7 +16,7 @@ from labagent.lab_bridge import LabBridge
 from labagent.investigation import execute_tool, source_bundle
 from labagent.mcp_client import LabMCPTools, MCPError
 from labagent.server import create_server, Handler
-from scripts.connect_lab import execute_job, Website
+from scripts.connect_lab import execute_job, Website, WatchCollector
 from test_personal import RequestSocket
 from test_mcp_learning import fixture_spec, ENV, call, step
 from labagent.workflow import run_open_workflow
@@ -55,6 +55,99 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(status["id"], pair["id"])
         self.assertEqual(status["state"], "online")
         self.assertEqual(status["devices"], ["R1"])
+
+    def start_watch(self, count=1):
+        tool = TOOL["function"]["name"]
+        pair = self.bridge.create("alice", "实验电脑")
+        token = self.bridge.claim(pair["code"], [TOOL], {tool: "R1"})["token"]
+        check = {"device": "R1", "tool": tool, "arguments": ARGUMENTS}
+        self.bridge.set_watch("alice", "lesson", lambda *_: [check] * count)
+        return token, self.bridge.poll_with_watch(token, None, sampling=True)["watch"]
+
+    def test_reconnect_discards_delayed_upload_before_and_after_first_poll(self):
+        token, watch = self.start_watch()
+        published = []
+
+        def upload(plan, text):
+            return self.bridge.receive_watch(token, plan["id"], [text], lambda *args: args[-1],
+                                             lambda *args: published.append(args[-1]))
+
+        self.assertTrue(upload(watch, "first"))
+        self.now += 35
+        self.assertFalse(upload(watch, "stale"))
+        self.assertEqual(self.bridge.status("alice")["state"], "offline")
+        fresh = self.bridge.poll_with_watch(token, watch["id"], sampling=True)["watch"]
+        self.assertNotEqual(fresh["id"], watch["id"])
+        self.assertEqual(fresh["checks"], watch["checks"])
+        self.assertEqual(fresh["scope"], watch["scope"])
+        self.assertFalse(upload(watch, "stale"))
+        self.assertTrue(upload(fresh, "new"))
+        self.assertEqual(published, [["first"], ["new"]])
+
+    def test_reconnect_restarts_both_partial_and_unsent_batches(self):
+        token, watch = self.start_watch(2)
+        lab, site = Mock(), Mock()
+        collector = WatchCollector(lab, site)
+        lab.execute.return_value = {**OBSERVED, "text": "old"}
+        collector.update(watch)
+        self.now += 34
+        self.assertEqual(self.bridge.poll_with_watch(token, watch["id"], sampling=True)["watch"], watch)
+        self.now += 35
+        restarted = self.bridge.poll_with_watch(token, watch["id"], sampling=True)["watch"]
+        lab.execute.return_value = {**OBSERVED, "text": "middle"}
+        collector.update(restarted)
+        site.post.assert_not_called()
+        site.post.side_effect = [ConnectionError(), {"received": True}]
+        with self.assertRaises(ConnectionError):
+            collector.update(restarted)
+        self.now += 36
+        fresh = self.bridge.poll_with_watch(token, restarted["id"], sampling=True)["watch"]
+        lab.execute.return_value = {**OBSERVED, "text": "new"}
+        collector.update(fresh)
+        collector.update(fresh)
+        site.post.assert_called_with("/api/lab/agent/watch", {"id": fresh["id"], "outputs": ["new", "new"]})
+
+    def test_timeout_during_grading_cannot_publish_or_revive_a_watch(self):
+        token, watch = self.start_watch()
+
+        def prepare(*args):
+            self.now += 36
+            return args[-1]
+
+        self.assertFalse(self.bridge.receive_watch(token, watch["id"], ["stale"], prepare,
+                                                   lambda *_: self.fail("published after timeout")))
+        self.assertEqual(self.bridge.status("alice")["state"], "offline")
+
+    def test_polling_without_uploads_expires_results_but_long_batches_can_progress(self):
+        token, plan = self.start_watch(3)
+
+        def poll(sampling):
+            return self.bridge.poll_with_watch(token, plan["id"], sampling=sampling)["watch"]
+
+        def current(stamp):
+            return self.bridge.watch_state("alice", "lesson", stamp)["sample_current"]
+
+        def upload():
+            return self.bridge.receive_watch(token, plan["id"], ["a", "b", "c"],
+                                             lambda *_: {"updated_at": "new"}, lambda *_: None)
+
+        self.assertTrue(upload())
+        self.assertFalse(current("old"))
+        for _ in range(2):
+            self.now += 20
+            self.assertEqual(poll(True), plan)
+            self.assertTrue(current("new"))
+        self.assertTrue(upload())
+        # Polls still reach the site while the upload route repeatedly fails.
+        with patch.object(self.bridge.condition, "wait_for"):
+            for _ in range(4):
+                self.now += 8
+                self.assertEqual(poll(False), plan)
+            self.now += 3
+            self.assertEqual(self.bridge.status("alice")["state"], "online")
+            self.assertFalse(current("new"))
+            self.assertFalse(upload())
+            self.assertNotEqual(poll(False)["id"], plan["id"])
 
     def test_queued_job_is_delivered_once_and_result_unblocks_collection(self):
         with ThreadPoolExecutor(1) as worker:

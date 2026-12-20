@@ -15,7 +15,7 @@ const authorizationRequest = authorizationParams.get("authorize");
 const authorizationMode = authorizationParams.get("mode");
 const authorizationProject = authorizationParams.get("project")?.slice(0, 120);
 let authorization = /^[a-f0-9]{64}$/.test(authorizationRequest || "") ? authorizationRequest : null;
-let studentRecord, monitor, detail, currentGoal, hintLevel = 1, selection = "", hintRequest = 0;
+let studentRecord, detail, currentGoal, hintLevel = 1, selection = "", hintRequest = 0;
 let studentScope = 0, studentRequest = 0, monitorRequest = 0, detailRequest = 0;
 let checkPending = false, watchPending = false;
 let pairingTicket;
@@ -89,6 +89,26 @@ function setHidden(id, hidden) { el(id).hidden = hidden; }
 const localTime = (value) => value ? new Date(value).toLocaleTimeString() : "";
 const maxHint = (record) => Math.max(1, ...Object.values(record.levels));
 
+function currentSample(record) {
+  return record.active && record.connection === "online" && record.sample_current === true;
+}
+
+function historical(record) {
+  return record?.grade?.score != null && !currentSample(record);
+}
+
+function sampleLabel(record) {
+  if (record.connection === "offline") return record.active ? "监测暂时中断" : "电脑未连接";
+  if (record.connection === "waiting") return "等待配对";
+  if (!record.active) return "未开启监测";
+  if (!currentSample(record)) return "等待本轮采集";
+  return record.last_read_at && record.last_read_at === record.last_sample_at ? "已采集" : "本轮无设备回显";
+}
+
+function sampleSummary(record) {
+  return sampleLabel(record) + (historical(record) ? " · 仅供历史核对" : "");
+}
+
 function setTaskBadge(label) {
   el("active-task-badge").textContent = label;
   setHidden("active-task-badge", !label);
@@ -103,6 +123,7 @@ function graphElement(tag, attributes, text) {
 
 function renderTopology(container, record, checks, focusGoal) {
   const snapshot = record.snapshot;
+  const historyOnly = historical(record);
   const topology = snapshot?.topology || record.assignment.topology_preview || {};
   const links = topology.edges || [];
   const devices = new Map(record.assignment.goals.map(({ device }) => [device.toLowerCase(), { id: device, interfaces: [] }]));
@@ -178,7 +199,7 @@ function renderTopology(container, record, checks, focusGoal) {
     }
     for (const goal of goals) {
       const row = element("div", null, "map-goal");
-      const title = statusText[goal.status] + " · " + goal.title;
+      const title = (historyOnly ? "上次" : "") + statusText[goal.status] + " · " + goal.title;
       if (focusGoal && goal.status !== "passed") {
         const button = element("button", title, "map-goal-action");
         button.type = "button";
@@ -201,11 +222,11 @@ function renderTopology(container, record, checks, focusGoal) {
     const passed = results.length && results.every(check => check.status === "passed");
     const hub = /^(?:CLOUD|HUB|SW|LSW)\d+$/i.test(id) && observed == null;
     const port = interfaces.find(item => item.physical && !/^loopback/i.test(item.name)) || interfaces[0];
-    const state = observed === false ? "无设备回显" : failed ? "有验收异常" :
+    const state = historyOnly && !hub ? "上次采集 · 待复测" : observed === false ? "无设备回显" : failed ? "有验收异常" :
       passed ? `${results.length} 项通过` : observed ? "已读 · 待验收" : hub ? "拓扑转接节点" : "未采集";
     const label = id.length > 13 ? id.slice(0, 12) + "…" : id;
     const group = graphElement("g", { role: "button", tabindex: 0, "aria-label": id + " · " + state,
-      "aria-pressed": "false", "data-state": observed === false ? "missing" : failed ? "failed" : passed ? "passed" : "waiting" });
+      "aria-pressed": "false", "data-state": historyOnly ? "waiting" : observed === false ? "missing" : failed ? "failed" : passed ? "passed" : "waiting" });
     group.append(graphElement("rect", { x: x - 72, y: y - 34, width: 144, height: 68, rx: 10 }),
       graphElement("text", { x, y: y - 11, "text-anchor": "middle", class: "graph-label" }, label),
       graphElement("text", { x, y: y + 7, "text-anchor": "middle" }, state));
@@ -304,9 +325,14 @@ async function fetchHint(level) {
 
 function reportLines(record, name) {
   const lines = [`# ${record.assignment.title}`, "", name, "", record.assignment.description, "",
-    `目标完成度 ${record.grade.passed}/${record.grade.total}`,
+    code === "practice" ? "自主练习" : `任务码 ${code}`,
+    `采集状态 ${sampleSummary(record)}`,
+    `最近回传 ${record.last_sample_at || "暂无"}`,
+    `最近设备回显 ${record.last_read_at || "暂无"}`, "",
+    `${historical(record) ? "上次" : ""}目标完成度 ${record.grade.passed}/${record.grade.total}`,
     `结果分 ${record.grade.result}/60 · 过程分 ${record.grade.process}/40`,
-    `最终分数 ${record.teacher_score ?? record.grade.score ?? "待采集"}`, record.feedback, "", "## 设备验收"];
+    `最终分数 ${record.teacher_score ?? record.grade.score ?? "待采集"}`, record.feedback, "",
+    historical(record) ? "## 上次设备验收" : "## 设备验收"];
   for (const check of record.snapshot?.checks || []) {
     lines.push("", `### ${check.title} · ${statusText[check.status]}`, check.detail);
     for (const ref of check.evidence) lines.push("- " + evidenceLine(record.snapshot, ref));
@@ -329,15 +355,14 @@ function download(name, content, type) {
 
 function renderCaptureStatus(record) {
   const timestamp = record.last_read_at || (record.snapshot?.captures?.length ? record.snapshot.updated_at : null);
-  const started = [...(record.timeline || [])].reverse().find(event => event.kind === "watch_started");
-  const waiting = record.connection === "online" && record.active && started &&
-    (!record.last_sample_at || record.last_sample_at < started.at);
+  const waiting = record.connection === "online" && record.active && !currentSample(record);
   const devices = Object.values(record.snapshot?.devices || {});
   el("connection-dot").dataset.state = record.connection;
-  const last = timestamp ? `${record.connection === "online" ? "最近读到设备" : "上次设备回显"} ${localTime(timestamp)}` : "等待设备采集";
-  el("capture-time").textContent = waiting ? "等待读取本轮设备" : last;
+  const last = timestamp ? `${currentSample(record) ? "最近读到设备" : "上次设备回显"} ${localTime(timestamp)}` : "等待设备采集";
+  const empty = currentSample(record) && !record.snapshot?.captures?.length;
+  el("capture-time").textContent = waiting ? "等待读取本轮设备" : empty ? "本轮无设备回显" : last;
   el("mcp-devices-summary").textContent = devices.length
-    ? `最近采集 ${devices.filter(Boolean).length}/${devices.length} 台设备可读`
+    ? `${historical(record) ? "上次采集" : "最近采集"} ${devices.filter(Boolean).length}/${devices.length} 台设备可读`
     : "等待读取设备控制台";
   el("mcp-captures-summary").textContent = `${record.snapshot?.captures?.length || 0} 条设备回显`;
 }
@@ -389,9 +414,10 @@ function renderGoalFocus(goal) {
   renderEvidence(el("evidence"), studentRecord.snapshot, goal);
   if (goal && !changed) return;
   hintRequest++;
-  el("step-title").textContent = goal ? goal.title : "实验目标全部达成";
+  const pending = !goal && historical(studentRecord);
+  el("step-title").textContent = goal ? goal.title : pending ? "等待重新验收" : "实验目标全部达成";
   el("step-finding").textContent = "";
-  el("step-text").textContent = goal ? "" : "可以下载本轮实验报告。";
+  el("step-text").textContent = goal ? "" : pending ? "上次已通过全部目标，收到新回显后再确认本轮结果。" : "可以下载本轮实验报告。";
   for (const id of ["step-check", "check-output"]) setHidden(id, true);
   setHidden("levels", !goal);
   if (!goal) return;
@@ -428,20 +454,24 @@ function renderStudent(record) {
   setHidden("practice-link", code === "practice");
   el("student-report").disabled = !record.snapshot;
   const grade = record.grade;
+  const historyOnly = historical(record);
   el("student-grade").textContent = grade.score == null ? "等待实验验收" :
-    `自动评分 ${grade.score} · 结果 ${grade.result}/60 · 过程 ${grade.process}/40` +
+    `${historyOnly ? "上次" : ""}自动评分 ${grade.score} · 结果 ${grade.result}/60 · 过程 ${grade.process}/40` +
     (record.teacher_score == null ? "" : ` · 教师评分 ${record.teacher_score}`) +
     (record.feedback ? ` · ${record.feedback}` : "");
   el("progress").max = grade.total || 1;
-  el("progress").value = grade.passed;
-  el("progress-count").textContent = `${grade.passed}/${grade.total} 已达成`;
-  if (prior?.snapshot?.updated_at === record.snapshot?.updated_at && prior?.assignment.title === record.assignment.title) return;
+  el("progress").value = historyOnly ? 0 : grade.passed;
+  const count = `${grade.passed}/${grade.total}`;
+  const pending = currentSample(record) && !record.snapshot?.captures?.length;
+  el("progress-count").textContent = historyOnly ? `上次 ${count} · 待复测` : count + (pending ? " · 待取证" : " 已达成");
+  if (prior?.snapshot?.updated_at === record.snapshot?.updated_at && prior?.assignment.title === record.assignment.title &&
+      historical(prior) === historyOnly) return;
   const checks = record.snapshot?.checks || record.assignment.goals.map((goal) => ({ ...goal, status: "needs_evidence" }));
   renderTopology(el("topology"), record, checks, renderGoalFocus);
   el("goals").replaceChildren(...checks.map((item) => {
     const row = element("li");
-    const state = element("span", statusText[item.status], "state");
-    state.dataset.state = item.status;
+    const state = element("span", (historyOnly ? "上次" : "") + statusText[item.status], "state");
+    state.dataset.state = historyOnly ? "waiting" : item.status;
     const title = element("span", item.title);
     if (item.status === "passed") {
       row.append(title, state);
@@ -466,8 +496,21 @@ function renderStudent(record) {
 
 async function refreshStudent() {
   const request = ++studentRequest, scope = studentScope;
-  const value = await api("/api/classroom/student?code=" + encodeURIComponent(code));
-  if (request === studentRequest && scope === studentScope) renderStudent(value);
+  let value;
+  try {
+    value = await api("/api/classroom/student?code=" + encodeURIComponent(code));
+  } catch (error) {
+    if (request !== studentRequest || scope !== studentScope) return;
+    if (studentRecord) {
+      renderStudent({ ...studentRecord, sample_current: false });
+      el("connection").textContent = "刷新失败 · 等待重新连接";
+      el("connection-dot").dataset.state = "offline";
+    }
+    throw error;
+  }
+  if (request !== studentRequest || scope !== studentScope) return;
+  renderStudent(value);
+  return value;
 }
 
 function switchStudentTask(nextCode) {
@@ -532,7 +575,7 @@ function goalEditor(values = {}) {
 function switchTeacherTask(nextCode) {
   code = nextCode;
   selection = "";
-  monitor = detail = undefined;
+  detail = undefined;
   monitorRequest++;
   detailRequest++;
   el("roster").replaceChildren();
@@ -573,7 +616,7 @@ function renderClassMetrics(students, active, completed) {
   const scores = students.map((student) => student.teacher_score ?? student.grade.score).filter(Number.isFinite);
   const average = scores.length ? (scores.reduce((sum, score) => sum + score, 0) / scores.length).toFixed(1) : "—";
   const cards = [
-    ["已加入", students.length], ["实时监测", active], ["全部达标", completed], ["平均得分", average],
+    ["已加入", students.length], ["实时监测", active], ["本轮达标", completed], ["平均得分", average],
   ].map(([label, value]) => {
     const card = element("div", null, "kpi-card");
     card.append(element("span", label), element("strong", value));
@@ -592,15 +635,26 @@ function markSelectedStudent() {
 async function refreshMonitor() {
   if (!code) return;
   const request = ++monitorRequest;
-  const data = await api("/api/classroom/monitor?code=" + encodeURIComponent(code));
+  let data;
+  try {
+    data = await api("/api/classroom/monitor?code=" + encodeURIComponent(code));
+  } catch (error) {
+    if (request !== monitorRequest) return;
+    detailRequest++;
+    setHidden("student-detail", true);
+    setHidden("class-kpis", true);
+    el("roster").replaceChildren();
+    el("class-progress").textContent = "刷新失败，正在等待最新课堂记录。";
+    throw error;
+  }
   if (request !== monitorRequest) return;
-  monitor = data;
   el("export-csv").disabled = false;
   const students = data.students;
   const active = students.filter((student) => student.active && student.connection === "online").length;
-  const completed = students.filter((student) => student.grade.total > 0 && student.grade.passed === student.grade.total).length;
+  const current = students.filter(currentSample);
+  const completed = current.filter((student) => student.grade.total > 0 && student.grade.passed === student.grade.total).length;
   const blockers = new Map();
-  for (const { blocker } of students) if (blocker) blockers.set(blocker.title, (blockers.get(blocker.title) || 0) + 1);
+  for (const { blocker } of current) if (blocker) blockers.set(blocker.title, (blockers.get(blocker.title) || 0) + 1);
   const common = [...blockers].sort((left, right) => right[1] - left[1])[0];
   el("class-progress").textContent = common ? `常见卡点 ${common[0]}（${common[1]} 人）` : "";
   renderClassMetrics(students, active, completed);
@@ -629,10 +683,9 @@ async function refreshMonitor() {
     }));
     name.append(open);
     const available = Object.values(student.devices || {});
-    const deviceStatus = available.length && student.active && student.connection === "online"
+    const deviceStatus = available.length && currentSample(student)
       ? `${available.filter(Boolean).length}/${available.length} 台设备可读` : "";
-    const status = element("span", student.active && student.connection === "offline" ? "监测暂时中断" :
-      connectionText[student.connection], "connection-chip");
+    const status = element("span", sampleLabel(student), "connection-chip");
     status.dataset.state = student.connection;
     const connection = element("td");
     connection.append(status);
@@ -640,8 +693,8 @@ async function refreshMonitor() {
     const meta = [lastRead, deviceStatus].filter(Boolean).join(" · ");
     if (meta) connection.append(element("small", meta, "roster-meta"));
     const progress = element("td");
-    progress.append(element("span", `${student.grade.passed}/${student.grade.total}`, "progress-pill"));
-    row.append(name, connection, progress, element("td", student.blocker?.title || "—"),
+    progress.append(element("span", `${historical(student) ? "上次 " : ""}${student.grade.passed}/${student.grade.total}`, "progress-pill"));
+    row.append(name, connection, progress, element("td", historical(student) ? "待复测" : student.blocker?.title || "—"),
       element("td", "Lv" + maxHint(student)), element("td", `${student.grade.result}/60 · ${student.grade.process}/40`),
       element("td", student.teacher_score ?? student.grade.score ?? "—", "score-cell"));
     return row;
@@ -656,11 +709,19 @@ async function refreshMonitor() {
   el("roster").replaceChildren(...rows);
   nextFocus?.focus({ preventScroll: true });
   if (selection) await refreshDetail();
+  if (request === monitorRequest) return data;
 }
 
 async function refreshDetail() {
   const request = ++detailRequest;
-  const data = await api("/api/classroom/monitor?" + new URLSearchParams({ code, student: selection }));
+  let data;
+  try {
+    data = await api("/api/classroom/monitor?" + new URLSearchParams({ code, student: selection }));
+  } catch (error) {
+    if (request !== detailRequest) return;
+    setHidden("student-detail", true);
+    throw error;
+  }
   if (request !== detailRequest) return;
   if (!data.students.length) {
     detail = undefined;
@@ -671,11 +732,11 @@ async function refreshDetail() {
   }
   const record = { ...data.students[0], assignment: data.assignment };
   const changedStudent = detail?.id !== record.id;
-  const changed = changedStudent || detail?.snapshot?.updated_at !== record.snapshot?.updated_at ||
+  const changed = changedStudent || historical(detail) !== historical(record) || detail?.snapshot?.updated_at !== record.snapshot?.updated_at ||
     JSON.stringify(detail?.history) !== JSON.stringify(record.history) ||
     JSON.stringify(detail?.timeline) !== JSON.stringify(record.timeline);
   detail = record;
-  el("detail-heading").textContent = `${record.name} · 实验详情`;
+  el("detail-heading").textContent = `${record.name} · ${sampleSummary(record)}`;
   if (changed) {
     const topology = element("div", null, "topology");
     const previousTopology = changedStudent ? null : el("detail-evidence").querySelector(".topology");
@@ -706,6 +767,17 @@ async function refreshDetail() {
   }
   el("detail-report").disabled = !record.snapshot;
   setHidden("student-detail", false);
+  return record;
+}
+
+// An export can land between two polls, including just after a disconnect.
+// Discard superseded requests rather than exporting the previous screen.
+function exportLatest(refresh, save) {
+  return run(async () => {
+    const data = await refresh();
+    if (data) save(data);
+    else notice("课堂记录已切换或刷新，请重新导出。");
+  });
 }
 
 function csvCell(value) {
@@ -748,13 +820,14 @@ if (isTeacherPage) {
     await navigator.clipboard.writeText(code);
     notice("已复制任务码 " + code);
   }));
-  el("export-csv").addEventListener("click", () => {
-    if (!monitor) return;
-    const rows = [["学生", "已达成", "目标数", "最高提示级别", "结果分", "过程分", "自动分", "教师分", "最终分", "评语"],
-      ...monitor.students.map((s) => [s.name, s.grade.passed, s.grade.total, maxHint(s), s.grade.result, s.grade.process,
-        s.grade.score, s.teacher_score, s.teacher_score ?? s.grade.score, s.feedback])];
+  el("export-csv").addEventListener("click", exportLatest(refreshMonitor, (data) => {
+    const rows = [["学生", "已达成", "目标数", "最高提示级别", "结果分", "过程分", "自动分", "教师分", "最终分", "评语",
+      "采集状态", "最近回传时间", "最近设备回显时间"],
+      ...data.students.map((s) => [s.name, s.grade.passed, s.grade.total, maxHint(s), s.grade.result, s.grade.process,
+        s.grade.score, s.teacher_score, s.teacher_score ?? s.grade.score, s.feedback,
+        sampleSummary(s), s.last_sample_at, s.last_read_at])];
     download("classroom-" + code + ".csv", "\ufeff" + rows.map((row) => row.map(csvCell).join(",")).join("\r\n"), "text/csv;charset=utf-8");
-  });
+  }));
   el("review-form").addEventListener("submit", run(async (event) => {
     if (!detail) return;
     const activeCode = code, student = selection;
@@ -765,9 +838,9 @@ if (isTeacherPage) {
     await refreshMonitor();
     notice("教师评价已保存");
   }));
-  el("detail-report").addEventListener("click", () => {
-    if (detail) download("lab-report.md", reportLines(detail, detail.name), "text/markdown;charset=utf-8");
-  });
+  el("detail-report").addEventListener("click", exportLatest(refreshDetail, (record) => {
+    if (record.snapshot) download("lab-report.md", reportLines(record, record.name), "text/markdown;charset=utf-8");
+  }));
 } else {
   el("live-lab-link").ariaCurrent = "page";
   setHidden("student-view", false);
@@ -882,9 +955,9 @@ if (isTeacherPage) {
     await refreshStudent();
     if (scope === studentScope) notice("终端操作记录已保存");
   }));
-  el("student-report").addEventListener("click", () => {
-    if (studentRecord) download("lab-report.md", reportLines(studentRecord, "个人实验记录"), "text/markdown;charset=utf-8");
-  });
+  el("student-report").addEventListener("click", exportLatest(refreshStudent, (record) => {
+    if (record.snapshot) download("lab-report.md", reportLines(record, "个人实验记录"), "text/markdown;charset=utf-8");
+  }));
 }
 
 async function initialize() {
